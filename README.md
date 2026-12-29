@@ -36,9 +36,9 @@ Licensed under **GNU GPL v3.0**. Zero external npm dependencies (Node.js ≥ 20 
 
 LoRa is a public radio medium. This bridge enforces strict defense-in-depth before executing anything:
 
-1. **Direct Messages Only:** Public/group channel traffic is silently ignored (`isChannel === true` → drop with no RF response).
-2. **Pinned Sender Allowlist:** Only messages whose `peerNodeId` matches `security.allowedPeers` are accepted. All unknown senders are silently dropped and logged.
-3. **Rotating 6-Digit Offline TOTP + Replay Guard:** Uses RFC 6238 SHA-1 TOTP (works offline in any phone authenticator app or CLI). Every consumed 30-second step is persisted in `state.json` — replaying an identical captured RF packet is rejected.
+1. **Timed Single-Use LoRa Pairing (`omarchy-mesh-bridge pair`):** Pairing is OFF by default. Opening a 120s window generates a single-use 40-bit code (`PAIR XXXX-XXXX`, auto-aborts after 3 bad guesses), displays incoming node ID + RSSI/SNR/hop count on your local Omarchy screen for physical verification, and requires explicit `[y/N]` approval.
+2. **Per-Device TOTP Isolation & Instant Revocation:** Every paired radio receives its own unique RFC 6238 TOTP secret (and optional `owner` vs `readonly` role). The TOTP secret **never travels over LoRa** — it is only shown locally on your Omarchy terminal (with QR code if `qrencode` is installed). Losing a radio only requires `omarchy-mesh-bridge revoke <!nodeId>` (hot-reloaded live by the running daemon).
+3. **Direct Messages Only + Replay Defense:** Public/group channel traffic and unlisted peers are silently ignored. Consumed 30-second TOTP steps are persisted in `state.json` so replayed RF captures are rejected.
 4. **2-Step Challenge Fallback (Optional, No Clock Needed):** Mutating commands sent without a TOTP code (when a PIN is configured) trigger a 1-time 4-digit random nonce valid for 90 seconds (`Reply: OK 4829 <pin>`).
 5. **No Arbitrary Shell (`sh -c`):** MODC commands call typed `/trpc/` procedures on `127.0.0.1:2021`. Direct Omarchy tasks execute only pre-registered `execFile()` argv arrays from `tasks.json`.
 6. **Brute-Force Lockout & Audit Log:** 5 failed auth attempts trigger a 15-minute lockout (`lockoutSec: 900`). Every decision is recorded to `~/.local/state/omarchy-mesh-bridge/audit.jsonl`.
@@ -49,21 +49,35 @@ LoRa is a public radio medium. This bridge enforces strict defense-in-depth befo
 
 ### 1. Run the Setup Wizard
 ```bash
-node ./bin/omarchy-mesh-bridge.mjs init
+npm run init
 ```
-This creates `~/.config/omarchy-mesh-bridge/config.json` (`chmod 0600`), generates a fresh Base32 TOTP secret (plus an `otpauth://` URI for any authenticator app), and lets you pin your field node ID (e.g., `!20edcf8f`), home Heltec IP, and optional MODC device token.
+Creates `~/.config/omarchy-mesh-bridge/config.json` (`chmod 0600`) with your home Off-Grid OS radio URL and local MODC `omarchyd` address.
 
-### 2. Verify Connectivity
+### 2. Pair Your Field Radio Over LoRa DM
+```bash
+# Full control (owner) pairing window (default 120s):
+omarchy-mesh-bridge pair --label "My T-Deck Plus"
+
+# Or read-only pairing (can query status/storage/backups, blocked from restarts/locks):
+omarchy-mesh-bridge pair --label "Family Radio" --role readonly
+```
+1. Send `PAIR XXXX-XXXX` as a **Direct Message** from your T-Deck or phone to your home gateway.
+2. Verify the displayed Node ID, sender name, PKI flag, and close-range RSSI/hops on your Omarchy terminal and type `y`.
+3. Scan the local QR code / `otpauth://` URI into your authenticator app (the TOTP secret is **never** sent over RF).
+
+Manage paired radios anytime (the running daemon hot-reloads automatically):
+```bash
+omarchy-mesh-bridge devices            # list paired devices & roles
+omarchy-mesh-bridge revoke !20edcf8f   # immediately revoke a lost/stolen device
+omarchy-mesh-bridge totp !20edcf8f     # print live 6-digit TOTP for testing
+```
+
+### 3. Verify Connectivity & Start
 ```bash
 npm run check
-```
-
-### 3. Run Locally or Install as a User Service
-```bash
-# Foreground test run:
 npm start
 
-# Or install systemd --user service:
+# Or install as a hardened systemd --user service:
 mkdir -p ~/.config/systemd/user
 cp systemd/omarchy-mesh-bridge.service ~/.config/systemd/user/
 systemctl --user daemon-reload

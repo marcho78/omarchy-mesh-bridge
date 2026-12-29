@@ -1,13 +1,15 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { AuthGate } from './auth.mjs';
-import { formatNodeIdHex, saveSecureJson } from './config.mjs';
+import { formatNodeIdHex, loadConfig, saveSecureJson } from './config.mjs';
 import { splitLoraReply } from './formatter.mjs';
 import { parseCommandMessage } from './parser.mjs';
 
 export class BridgeDaemon {
-  constructor({ config, radio, handlers, nowFn = () => Date.now(), logger = console }) {
+  constructor({ config, configPath = null, radio, handlers, nowFn = () => Date.now(), logger = console }) {
     this.config = config;
+    this.configPath = configPath;
+    this.configMtimeMs = this.readConfigMtime();
     this.radio = radio;
     this.handlers = handlers;
     this.now = nowFn;
@@ -18,6 +20,30 @@ export class BridgeDaemon {
     this.seeded = Boolean(this.state.seeded);
     this.timer = null;
     this.polling = false;
+  }
+
+  readConfigMtime() {
+    if (!this.configPath || !existsSync(this.configPath)) return 0;
+    try { return statSync(this.configPath).mtimeMs; } catch { return 0; }
+  }
+
+  reloadSecurityIfChanged() {
+    if (!this.configPath) return false;
+    const mtime = this.readConfigMtime();
+    if (!mtime || mtime === this.configMtimeMs) return false;
+    try {
+      const { config: nextCfg } = loadConfig(this.configPath);
+      const preserved = this.auth.exportState();
+      this.config = nextCfg;
+      this.auth = new AuthGate(nextCfg.security, preserved, this.now);
+      this.configMtimeMs = mtime;
+      this.audit({ outcome: 'config_reloaded', peers: nextCfg.security.allowedPeers.length });
+      this.logger.log(`[bridge] Reloaded security config (${nextCfg.security.allowedPeers.length} paired peer(s))`);
+      return true;
+    } catch (err) {
+      this.logger.error('[bridge] config reload failed (keeping prior config):', err.message);
+      return false;
+    }
   }
 
   loadState() {
@@ -160,6 +186,7 @@ export class BridgeDaemon {
   }
 
   async pollOnce() {
+    this.reloadSecurityIfChanged();
     const state = await this.radio.fetchState();
     const msgs = Array.isArray(state?.messages) ? state.messages : [];
     const maxSeq = msgs.reduce((mx, m) => Math.max(mx, Number(m.seqId || 0)), this.lastSeqId);

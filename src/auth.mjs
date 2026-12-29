@@ -49,7 +49,7 @@ export class AuthGate {
     if (!peer) {
       return { ok: false, silent: true, reason: 'peer_not_allowlisted' };
     }
-    if (this.cfg.requirePkiWhenAvailable && msg.protocol === 1 && !msg.pki) {
+    if ((this.cfg.requirePkiWhenAvailable || peer.requirePki) && msg.protocol === 1 && !msg.pki) {
       return { ok: false, silent: true, reason: 'pki_required' };
     }
     const lockedUntil = Number(this.lockedUntilByPeer[peerId] || 0);
@@ -78,9 +78,20 @@ export class AuthGate {
     delete this.lockedUntilByPeer[key];
   }
 
+  secretForPeer(peerId) {
+    const peer = this.allowedMap.get(peerId >>> 0);
+    return (peer && peer.totpSecret) ? peer.totpSecret : this.cfg.totpSecret;
+  }
+
+  roleForPeer(peerId) {
+    const peer = this.allowedMap.get(peerId >>> 0);
+    return peer?.role === 'readonly' ? 'readonly' : 'owner';
+  }
+
   verifyTotpWithReplayGuard(peerId, token) {
-    if (!this.cfg.totpSecret) return { ok: false, reason: 'totp_not_configured' };
-    const matchedStep = verifyTotpStep(this.cfg.totpSecret, token, this.now(), 1);
+    const secret = this.secretForPeer(peerId);
+    if (!secret) return { ok: false, reason: 'totp_not_configured' };
+    const matchedStep = verifyTotpStep(secret, token, this.now(), 1);
     if (matchedStep === null) {
       const fail = this.recordFailure(peerId);
       return { ok: false, reason: fail.locked ? 'locked_out' : 'invalid_totp' };
@@ -96,6 +107,9 @@ export class AuthGate {
   }
 
   authorizeAction(peerId, tier, totpToken) {
+    if (tier === 'write' && this.roleForPeer(peerId) === 'readonly') {
+      return { ok: false, reason: 'forbidden_readonly_peer' };
+    }
     if (tier === 'read' && !this.cfg.requireTotpForReads) {
       return { ok: true, method: 'allowlisted_dm' };
     }
@@ -134,7 +148,7 @@ export class AuthGate {
     }
 
     // Accept either a fresh TOTP code OR the configured static PIN paired with the one-time nonce
-    if (credential && /^\d{6}$/.test(credential) && this.cfg.totpSecret) {
+    if (credential && /^\d{6}$/.test(credential) && this.secretForPeer(peerId)) {
       const totpRes = this.verifyTotpWithReplayGuard(peerId, credential);
       if (!totpRes.ok) return totpRes;
       this.challenges.delete(key);

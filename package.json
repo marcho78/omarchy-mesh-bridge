@@ -13,6 +13,9 @@
   "scripts": {
     "start": "node ./bin/omarchy-mesh-bridge.mjs run",
     "init": "node ./bin/omarchy-mesh-bridge.mjs init",
+    "pair": "node ./bin/omarchy-mesh-bridge.mjs pair",
+    "devices": "node ./bin/omarchy-mesh-bridge.mjs devices",
+    "revoke": "node ./bin/omarchy-mesh-bridge.mjs revoke",
     "totp": "node ./bin/omarchy-mesh-bridge.mjs totp",
     "check": "node ./bin/omarchy-mesh-bridge.mjs test",
     "test": "node --test test/*.test.mjs"

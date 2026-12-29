@@ -40,9 +40,15 @@ export function normalizeConfig(raw = {}) {
   for (const entry of raw.security?.allowedPeers ?? []) {
     const id = parseNodeId(typeof entry === 'object' ? entry.nodeId : entry);
     if (id !== null) {
+      const obj = typeof entry === 'object' && entry !== null ? entry : {};
       allowedPeers.push({
         nodeId: id,
-        label: typeof entry === 'object' && entry.label ? String(entry.label) : formatNodeIdHex(id),
+        nodeIdHex: formatNodeIdHex(id),
+        label: obj.label ? String(obj.label) : formatNodeIdHex(id),
+        role: obj.role === 'readonly' ? 'readonly' : 'owner',
+        totpSecret: obj.totpSecret ? String(obj.totpSecret).trim() : '',
+        requirePki: Boolean(obj.requirePki),
+        pairedAt: obj.pairedAt ? String(obj.pairedAt) : null,
       });
     }
   }
