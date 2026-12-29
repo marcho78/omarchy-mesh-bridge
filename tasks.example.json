@@ -1,0 +1,22 @@
+{
+  "tasks": {
+    "uptime": {
+      "description": "Show short host uptime and load average",
+      "tier": "read",
+      "exec": ["uptime", "-p"],
+      "timeoutMs": 5000
+    },
+    "disk-free": {
+      "description": "Show root filesystem usage",
+      "tier": "read",
+      "exec": ["df", "-h", "--output=pcent,avail", "/"],
+      "timeoutMs": 5000
+    },
+    "restart-waybar": {
+      "description": "Reload Omarchy top bar",
+      "tier": "write",
+      "exec": ["omarchy-restart-waybar"],
+      "timeoutMs": 10000
+    }
+  }
+}

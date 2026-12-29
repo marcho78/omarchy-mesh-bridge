@@ -1,0 +1,26 @@
+# Runtime secrets, credentials & live bridge state (never commit!)
+config.json
+tasks.json
+state.json
+audit.jsonl
+*.local.json
+.env
+.env.*
+*.key
+*.pem
+*.token
+
+# Logs & temporary files
+logs/
+*.log
+tmp/
+.tmp/
+
+# Node & editor artifacts
+node_modules/
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.vscode/
+.idea/

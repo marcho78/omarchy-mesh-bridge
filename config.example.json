@@ -1,0 +1,40 @@
+{
+  "radio": {
+    "adapter": "offgrid-http",
+    "baseUrl": "http://192.168.1.154",
+    "apiPin": "",
+    "pollIntervalMs": 1500,
+    "maxReplyBytes": 154,
+    "maxReplyChunks": 2
+  },
+  "security": {
+    "requireDm": true,
+    "requirePkiWhenAvailable": false,
+    "allowedPeers": [
+      {
+        "nodeId": 552456079,
+        "label": "My T-Deck Plus"
+      }
+    ],
+    "totpSecret": "REPLACE_WITH_BASE32_SECRET_FROM_INIT",
+    "pin": "",
+    "requireTotpForReads": true,
+    "challengeTtlSec": 90,
+    "maxFailedAttempts": 5,
+    "lockoutSec": 900
+  },
+  "modc": {
+    "enabled": true,
+    "baseUrl": "http://127.0.0.1:2021",
+    "deviceToken": "",
+    "accessToken": ""
+  },
+  "omarchy": {
+    "enabled": true,
+    "tasksFile": "~/.config/omarchy-mesh-bridge/tasks.json",
+    "allowLock": true,
+    "allowNotify": true
+  },
+  "stateFile": "~/.local/state/omarchy-mesh-bridge/state.json",
+  "auditLogFile": "~/.local/state/omarchy-mesh-bridge/audit.jsonl"
+}

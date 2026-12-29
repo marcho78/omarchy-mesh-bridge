@@ -1,0 +1,17 @@
+[Unit]
+Description=Omarchy Mesh Bridge (Off-Grid LoRa -> MODC & Omarchy)
+After=network-online.target omarchyd.service
+Wants=network-online.target omarchyd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/env node %h/projects/omarchy-mesh-bridge/bin/omarchy-mesh-bridge.mjs run
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+UMask=0077
+Environment=NODE_ENV=production
+
+[Install]
+WantedBy=default.target
