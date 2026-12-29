@@ -28,7 +28,7 @@ int main(int argc, char *argv[]) {
     parser.addVersionOption();
     QCommandLineOption pairOpt(QStringLiteral("pair"), QStringLiteral("Open directly to the radio pairing dialog"));
     QCommandLineOption tabOpt(QStringLiteral("tab"), QStringLiteral("Initial tab index (0-4)"), QStringLiteral("index"));
-    QCommandLineOption configOpt(QStringLiteral("config"), QStringLiteral("Custom bridge config.json path"), QStringLiteral("path"));
+    QCommandLineOption configOpt(QStringLiteral("bridge-config"), QStringLiteral("Custom bridge config.json path"), QStringLiteral("path"));
     parser.addOption(pairOpt);
     parser.addOption(tabOpt);
     parser.addOption(configOpt);

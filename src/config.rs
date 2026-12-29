@@ -7,18 +7,41 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-pub const ALL_CAPABILITIES: &[&str] = &[
+pub const OMARCHY_CAPABILITIES: &[&str] = &[
+    "omarchy:read",
+    "omarchy:lock",
+    "omarchy:notify",
+    "omarchy:theme",
+    "omarchy:controls",
+    "omarchy:power",
+    "tasks:list",
+    "tasks:run",
+];
+
+pub const MODC_CAPABILITIES: &[&str] = &[
     "modc:read",
     "modc:apps",
     "modc:vms",
     "modc:backups",
     "modc:theme",
     "modc:assistant",
+];
+
+pub const ALL_CAPABILITIES: &[&str] = &[
     "omarchy:read",
     "omarchy:lock",
     "omarchy:notify",
+    "omarchy:theme",
+    "omarchy:controls",
+    "omarchy:power",
     "tasks:list",
     "tasks:run",
+    "modc:read",
+    "modc:apps",
+    "modc:vms",
+    "modc:backups",
+    "modc:theme",
+    "modc:assistant",
 ];
 
 pub fn home_dir() -> PathBuf {
@@ -172,7 +195,7 @@ pub fn default_profiles() -> BTreeMap<String, ProfileConfig> {
         "home-admin".into(),
         ProfileConfig {
             label: "Home Admin".into(),
-            description: "Full control over MODC services, VMs, Omarchy actions, and all allowlisted tasks/apps.".into(),
+            description: "Full control over Omarchy desktop controls, allowlisted apps/tasks, and MODC services.".into(),
             capabilities: ALL_CAPABILITIES.iter().map(|s| (*s).to_string()).collect(),
             allowed_modc_apps: vec!["*".into()],
             allowed_modc_vms: vec!["*".into()],
@@ -183,14 +206,15 @@ pub fn default_profiles() -> BTreeMap<String, ProfileConfig> {
         "travel-gobag".into(),
         ProfileConfig {
             label: "Travel / Go-Bag".into(),
-            description: "Safe field profile: read status, lock/notify host, and run selected low-risk tasks only.".into(),
+            description: "Safe field profile: read status, lock/notify/controls on Omarchy, and selected low-risk tasks only.".into(),
             capabilities: vec![
-                "modc:read".into(),
                 "omarchy:read".into(),
                 "omarchy:lock".into(),
                 "omarchy:notify".into(),
+                "omarchy:controls".into(),
                 "tasks:list".into(),
                 "tasks:run".into(),
+                "modc:read".into(),
             ],
             allowed_modc_apps: Vec::new(),
             allowed_modc_vms: Vec::new(),
@@ -201,11 +225,11 @@ pub fn default_profiles() -> BTreeMap<String, ProfileConfig> {
         "observer".into(),
         ProfileConfig {
             label: "Read-Only Observer".into(),
-            description: "Status, storage, backups, and host session telemetry only — zero write actions.".into(),
+            description: "Host session, battery, theme, and MODC telemetry only — zero write actions.".into(),
             capabilities: vec![
-                "modc:read".into(),
                 "omarchy:read".into(),
                 "tasks:list".into(),
+                "modc:read".into(),
             ],
             allowed_modc_apps: Vec::new(),
             allowed_modc_vms: Vec::new(),
@@ -382,6 +406,13 @@ pub struct OmarchyConfig {
     pub allow_lock: bool,
     #[serde(default = "default_true")]
     pub allow_notify: bool,
+    #[serde(default = "default_true")]
+    pub allow_theme: bool,
+    #[serde(default = "default_true")]
+    pub allow_controls: bool,
+    /// High-privilege host power control (sleep / reboot / shutdown) — opt-in, false by default.
+    #[serde(default)]
+    pub allow_power: bool,
 }
 
 impl Default for OmarchyConfig {
@@ -391,6 +422,9 @@ impl Default for OmarchyConfig {
             tasks_file: default_tasks_str(),
             allow_lock: true,
             allow_notify: true,
+            allow_theme: true,
+            allow_controls: true,
+            allow_power: false,
         }
     }
 }

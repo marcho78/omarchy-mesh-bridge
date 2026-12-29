@@ -18,6 +18,7 @@ class Backend : public QObject {
 
     Q_PROPERTY(bool configExists READ configExists NOTIFY stateChanged)
     Q_PROPERTY(QString configPath READ configPath NOTIFY stateChanged)
+    Q_PROPERTY(QString hostname READ hostname NOTIFY stateChanged)
     Q_PROPERTY(bool daemonActive READ daemonActive NOTIFY stateChanged)
     Q_PROPERTY(QString hostMode READ hostMode NOTIFY stateChanged)
     Q_PROPERTY(QString radioUrl READ radioUrl NOTIFY stateChanged)
@@ -25,6 +26,11 @@ class Backend : public QObject {
     Q_PROPERTY(int pollIntervalMs READ pollIntervalMs NOTIFY stateChanged)
     Q_PROPERTY(bool modcEnabled READ modcEnabled NOTIFY stateChanged)
     Q_PROPERTY(bool omarchyEnabled READ omarchyEnabled NOTIFY stateChanged)
+    Q_PROPERTY(bool omarchyAllowLock READ omarchyAllowLock NOTIFY stateChanged)
+    Q_PROPERTY(bool omarchyAllowNotify READ omarchyAllowNotify NOTIFY stateChanged)
+    Q_PROPERTY(bool omarchyAllowTheme READ omarchyAllowTheme NOTIFY stateChanged)
+    Q_PROPERTY(bool omarchyAllowControls READ omarchyAllowControls NOTIFY stateChanged)
+    Q_PROPERTY(bool omarchyAllowPower READ omarchyAllowPower NOTIFY stateChanged)
     Q_PROPERTY(bool requirePki READ requirePki NOTIFY stateChanged)
     Q_PROPERTY(bool requireTotpForReads READ requireTotpForReads NOTIFY stateChanged)
     Q_PROPERTY(bool pinConfigured READ pinConfigured NOTIFY stateChanged)
@@ -37,6 +43,8 @@ class Backend : public QObject {
 
     Q_PROPERTY(QVariantList profiles READ profiles NOTIFY stateChanged)
     Q_PROPERTY(QStringList allCapabilities READ allCapabilities NOTIFY stateChanged)
+    Q_PROPERTY(QStringList omarchyCapabilities READ omarchyCapabilities NOTIFY stateChanged)
+    Q_PROPERTY(QStringList modcCapabilities READ modcCapabilities NOTIFY stateChanged)
     Q_PROPERTY(QVariantList devices READ devices NOTIFY stateChanged)
     Q_PROPERTY(QVariantList tasks READ tasks NOTIFY stateChanged)
     Q_PROPERTY(QVariantList desktopApps READ desktopApps NOTIFY desktopAppsChanged)
@@ -68,6 +76,7 @@ public:
 
     bool configExists() const { return m_configExists; }
     QString configPath() const { return m_configPath; }
+    QString hostname() const { return m_hostname; }
     bool daemonActive() const { return m_daemonActive; }
     QString hostMode() const { return m_hostMode; }
     QString radioUrl() const { return m_radioUrl; }
@@ -75,6 +84,11 @@ public:
     int pollIntervalMs() const { return m_pollIntervalMs; }
     bool modcEnabled() const { return m_modcEnabled; }
     bool omarchyEnabled() const { return m_omarchyEnabled; }
+    bool omarchyAllowLock() const { return m_omarchyAllowLock; }
+    bool omarchyAllowNotify() const { return m_omarchyAllowNotify; }
+    bool omarchyAllowTheme() const { return m_omarchyAllowTheme; }
+    bool omarchyAllowControls() const { return m_omarchyAllowControls; }
+    bool omarchyAllowPower() const { return m_omarchyAllowPower; }
     bool requirePki() const { return m_requirePki; }
     bool requireTotpForReads() const { return m_requireTotpForReads; }
     bool pinConfigured() const { return m_pinConfigured; }
@@ -87,6 +101,8 @@ public:
 
     QVariantList profiles() const { return m_profiles; }
     QStringList allCapabilities() const { return m_allCapabilities; }
+    QStringList omarchyCapabilities() const { return m_omarchyCapabilities; }
+    QStringList modcCapabilities() const { return m_modcCapabilities; }
     QVariantList devices() const { return m_devices; }
     QVariantList tasks() const { return m_tasks; }
     QVariantList desktopApps() const { return m_desktopApps; }
@@ -132,6 +148,11 @@ public:
                                   int pollMs,
                                   bool modcEnabled,
                                   bool omarchyEnabled,
+                                  bool omarchyAllowLock,
+                                  bool omarchyAllowNotify,
+                                  bool omarchyAllowTheme,
+                                  bool omarchyAllowControls,
+                                  bool omarchyAllowPower,
                                   bool requirePki,
                                   bool requireTotpForReads,
                                   const QString &newPin,
@@ -168,6 +189,7 @@ private:
 
     bool m_configExists = false;
     QString m_configPath;
+    QString m_hostname = QStringLiteral("omarchy");
     bool m_daemonActive = false;
     QString m_hostMode = QStringLiteral("normal");
     QString m_radioUrl = QStringLiteral("http://192.168.1.154");
@@ -175,6 +197,11 @@ private:
     int m_pollIntervalMs = 1500;
     bool m_modcEnabled = true;
     bool m_omarchyEnabled = true;
+    bool m_omarchyAllowLock = true;
+    bool m_omarchyAllowNotify = true;
+    bool m_omarchyAllowTheme = true;
+    bool m_omarchyAllowControls = true;
+    bool m_omarchyAllowPower = false;
     bool m_requirePki = false;
     bool m_requireTotpForReads = true;
     bool m_pinConfigured = false;
@@ -187,6 +214,8 @@ private:
 
     QVariantList m_profiles;
     QStringList m_allCapabilities;
+    QStringList m_omarchyCapabilities;
+    QStringList m_modcCapabilities;
     QVariantList m_devices;
     QVariantList m_tasks;
     QVariantList m_desktopApps;

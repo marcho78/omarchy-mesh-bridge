@@ -137,12 +137,37 @@ ApplicationWindow {
         return cleaned.length > 0 ? cleaned.slice(0, 32) : "app"
     }
 
+    function capabilityTitle(cap) {
+        switch (cap) {
+        case "omarchy:read": return qsTr("Session & Battery (read)")
+        case "omarchy:lock": return qsTr("Lock Screen")
+        case "omarchy:notify": return qsTr("Notify & Reminders")
+        case "omarchy:theme": return qsTr("Change Omarchy Theme")
+        case "omarchy:controls": return qsTr("Audio, Nightlight, DND & Power Profile")
+        case "omarchy:power": return qsTr("Sleep, Reboot & Shutdown")
+        case "tasks:list": return qsTr("List Tasks & Apps")
+        case "tasks:run": return qsTr("Run Allowlisted Tasks & Apps")
+        case "modc:read": return qsTr("MODC Telemetry (read)")
+        case "modc:apps": return qsTr("MODC Apps (start/stop/restart)")
+        case "modc:vms": return qsTr("MODC VMs (start/stop/restart)")
+        case "modc:backups": return qsTr("MODC Backups (run)")
+        case "modc:theme": return qsTr("MODC Theme Sync")
+        case "modc:assistant": return qsTr("MODC Assistant (approve/reject)")
+        default: return cap
+        }
+    }
+
     function syncSettingsFields() {
         radioUrlField.text = backend.radioUrl
         modcUrlField.text = backend.modcUrl
         pollField.text = String(backend.pollIntervalMs)
-        modcEnabledCheck.checked = backend.modcEnabled
         omarchyEnabledCheck.checked = backend.omarchyEnabled
+        omarchyAllowLockCheck.checked = backend.omarchyAllowLock
+        omarchyAllowNotifyCheck.checked = backend.omarchyAllowNotify
+        omarchyAllowThemeCheck.checked = backend.omarchyAllowTheme
+        omarchyAllowControlsCheck.checked = backend.omarchyAllowControls
+        omarchyAllowPowerCheck.checked = backend.omarchyAllowPower
+        modcEnabledCheck.checked = backend.modcEnabled
         requirePkiCheck.checked = backend.requirePki
         requireTotpReadsCheck.checked = backend.requireTotpForReads
     }
@@ -547,7 +572,7 @@ ApplicationWindow {
                                             anchors.fill: parent
                                             anchors.margins: 14
                                             spacing: 6
-                                            Label { text: qsTr("Profiles & Tasks"); font.pixelSize: 12; color: theme.colors.muted || theme.foreground }
+                                            Label { text: qsTr("Omarchy & Tasks"); font.pixelSize: 12; color: theme.colors.muted || theme.foreground }
                                             Label {
                                                 text: "%1 / %2".arg(backend.profiles.length).arg(backend.tasks.length)
                                                 font.pixelSize: 24
@@ -560,7 +585,9 @@ ApplicationWindow {
                                                 font.pixelSize: 12
                                                 textFormat: Text.PlainText
                                                 color: theme.colors.muted || theme.foreground
-                                                text: backend.liveModcText.length > 0 ? backend.liveModcText : backend.modcUrl
+                                                text: backend.modcEnabled
+                                                    ? (backend.liveModcText.length > 0 ? backend.liveModcText : ("MODC · " + backend.modcUrl))
+                                                    : (backend.hostname + " · Omarchy")
                                             }
                                         }
                                     }
@@ -723,39 +750,22 @@ ApplicationWindow {
                                         onTextEdited: win.editProfileDesc = text
                                     }
 
-                                    Label { text: qsTr("Allowed Skills & Capabilities"); font.bold: true }
+                                    Label { text: qsTr("Omarchy Desktop Skills"); font.bold: true }
                                     GridLayout {
                                         Layout.fillWidth: true
-                                        columns: 3
-                                        columnSpacing: 8
+                                        columns: 2
+                                        columnSpacing: 12
                                         rowSpacing: 2
 
                                         Repeater {
-                                            model: backend.allCapabilities
+                                            model: backend.omarchyCapabilities
                                             delegate: CheckBox {
                                                 required property string modelData
-                                                text: modelData
+                                                Layout.fillWidth: true
+                                                text: win.capabilityTitle(modelData)
                                                 checked: win.editCaps.indexOf(modelData) >= 0
                                                 onToggled: win.toggleCapability(modelData)
                                             }
-                                        }
-                                    }
-
-                                    Label { text: qsTr("Scoped MODC Targets (* for all, or comma-separated IDs)"); font.bold: true }
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 10
-                                        TextField {
-                                            Layout.fillWidth: true
-                                            placeholderText: qsTr("Allowed MODC Apps (e.g. * or jellyfin, immich)")
-                                            text: win.editModcApps
-                                            onTextEdited: win.editModcApps = text
-                                        }
-                                        TextField {
-                                            Layout.fillWidth: true
-                                            placeholderText: qsTr("Allowed MODC VMs (e.g. * or dev-vm)")
-                                            text: win.editModcVms
-                                            onTextEdited: win.editModcVms = text
                                         }
                                     }
 
@@ -777,6 +787,50 @@ ApplicationWindow {
                                                 text: modelData.name
                                                 checked: win.editAllowedTasks.indexOf(modelData.name) >= 0
                                                 onToggled: win.toggleAllowedTask(modelData.name)
+                                            }
+                                        }
+                                    }
+
+                                    // MODC section only shown when MODC integration is enabled
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        visible: backend.modcEnabled
+                                        spacing: 10
+
+                                        Label { text: qsTr("MODC Server Skills"); font.bold: true }
+                                        GridLayout {
+                                            Layout.fillWidth: true
+                                            columns: 2
+                                            columnSpacing: 12
+                                            rowSpacing: 2
+
+                                            Repeater {
+                                                model: backend.modcCapabilities
+                                                delegate: CheckBox {
+                                                    required property string modelData
+                                                    Layout.fillWidth: true
+                                                    text: win.capabilityTitle(modelData)
+                                                    checked: win.editCaps.indexOf(modelData) >= 0
+                                                    onToggled: win.toggleCapability(modelData)
+                                                }
+                                            }
+                                        }
+
+                                        Label { text: qsTr("Scoped MODC Targets (* for all, or comma-separated IDs)"); font.bold: true }
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 10
+                                            TextField {
+                                                Layout.fillWidth: true
+                                                placeholderText: qsTr("Allowed MODC Apps (e.g. * or jellyfin, immich)")
+                                                text: win.editModcApps
+                                                onTextEdited: win.editModcApps = text
+                                            }
+                                            TextField {
+                                                Layout.fillWidth: true
+                                                placeholderText: qsTr("Allowed MODC VMs (e.g. * or dev-vm)")
+                                                text: win.editModcVms
+                                                onTextEdited: win.editModcVms = text
                                             }
                                         }
                                     }
@@ -1069,26 +1123,99 @@ ApplicationWindow {
 
                                 Label { text: qsTr("Connection & Security Settings"); font.pixelSize: 22; font.bold: true }
 
-                                GridLayout {
+                                // Section 1: Off-Grid Radio & Auth
+                                Rectangle {
                                     Layout.fillWidth: true
-                                    columns: 2
-                                    columnSpacing: 12
-                                    rowSpacing: 8
+                                    implicitHeight: radioSecCol.implicitHeight + 28
+                                    radius: theme.radius
+                                    color: theme.colors.lighter_background || theme.background
+                                    border.color: theme.colors.selection
 
-                                    TextField { id: radioUrlField; Layout.fillWidth: true; placeholderText: qsTr("Home Off-Grid OS Radio URL") }
-                                    TextField { id: modcUrlField; Layout.fillWidth: true; placeholderText: qsTr("Local MODC omarchyd URL") }
-                                    TextField { id: pollField; Layout.fillWidth: true; placeholderText: qsTr("Poll Interval (ms)") }
-                                    TextField { id: pinField; Layout.fillWidth: true; echoMode: TextInput.Password; placeholderText: qsTr("Set New Challenge PIN (leave blank to keep)") }
-                                    TextField { id: tokenField; Layout.columnSpan: 2; Layout.fillWidth: true; echoMode: TextInput.Password; placeholderText: qsTr("Update MODC Device Token (leave blank to keep)") }
+                                    ColumnLayout {
+                                        id: radioSecCol
+                                        anchors.fill: parent
+                                        anchors.margins: 14
+                                        spacing: 10
+
+                                        Label { text: qsTr("Off-Grid OS Radio & Authentication"); font.bold: true; font.pixelSize: 15 }
+                                        GridLayout {
+                                            Layout.fillWidth: true
+                                            columns: 2
+                                            columnSpacing: 12
+                                            rowSpacing: 8
+
+                                            TextField { id: radioUrlField; Layout.fillWidth: true; placeholderText: qsTr("Home Off-Grid OS Radio URL") }
+                                            TextField { id: pollField; Layout.fillWidth: true; placeholderText: qsTr("Poll Interval (ms)") }
+                                            TextField { id: pinField; Layout.columnSpan: 2; Layout.fillWidth: true; echoMode: TextInput.Password; placeholderText: qsTr("Set New Challenge PIN (leave blank to keep)") }
+                                        }
+                                        Flow {
+                                            Layout.fillWidth: true
+                                            spacing: 12
+                                            CheckBox { id: requirePkiCheck; text: qsTr("Require PKI when available") }
+                                            CheckBox { id: requireTotpReadsCheck; text: qsTr("Require TOTP for read commands") }
+                                        }
+                                    }
                                 }
 
-                                Flow {
+                                // Section 2: Omarchy Desktop Controls (First-class)
+                                Rectangle {
                                     Layout.fillWidth: true
-                                    spacing: 12
-                                    CheckBox { id: modcEnabledCheck; text: qsTr("Enable MODC Handler") }
-                                    CheckBox { id: omarchyEnabledCheck; text: qsTr("Enable Omarchy Handler") }
-                                    CheckBox { id: requirePkiCheck; text: qsTr("Require PKI when available") }
-                                    CheckBox { id: requireTotpReadsCheck; text: qsTr("Require TOTP for read commands") }
+                                    implicitHeight: omarchySecCol.implicitHeight + 28
+                                    radius: theme.radius
+                                    color: theme.colors.lighter_background || theme.background
+                                    border.color: theme.colors.selection
+
+                                    ColumnLayout {
+                                        id: omarchySecCol
+                                        anchors.fill: parent
+                                        anchors.margins: 14
+                                        spacing: 8
+
+                                        Label { text: qsTr("Omarchy Desktop Integration"); font.bold: true; font.pixelSize: 15 }
+                                        CheckBox { id: omarchyEnabledCheck; text: qsTr("Enable Omarchy Desktop Handler") }
+                                        GridLayout {
+                                            Layout.fillWidth: true
+                                            visible: omarchyEnabledCheck.checked
+                                            columns: 2
+                                            columnSpacing: 12
+                                            rowSpacing: 2
+
+                                            CheckBox { id: omarchyAllowLockCheck; Layout.fillWidth: true; text: qsTr("Allow Lock Screen (omarchy lock)") }
+                                            CheckBox { id: omarchyAllowNotifyCheck; Layout.fillWidth: true; text: qsTr("Allow Notifications & Reminders") }
+                                            CheckBox { id: omarchyAllowThemeCheck; Layout.fillWidth: true; text: qsTr("Allow Theme Changes (omarchy theme)") }
+                                            CheckBox { id: omarchyAllowControlsCheck; Layout.fillWidth: true; text: qsTr("Allow Audio, Nightlight, DND & Power Profile") }
+                                            CheckBox { id: omarchyAllowPowerCheck; Layout.columnSpan: 2; Layout.fillWidth: true; text: qsTr("Allow Sleep, Reboot & Shutdown (high privilege)") }
+                                        }
+                                    }
+                                }
+
+                                // Section 3: My Own Data Center (Optional)
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    implicitHeight: modcSecCol.implicitHeight + 28
+                                    radius: theme.radius
+                                    color: theme.colors.lighter_background || theme.background
+                                    border.color: theme.colors.selection
+
+                                    ColumnLayout {
+                                        id: modcSecCol
+                                        anchors.fill: parent
+                                        anchors.margins: 14
+                                        spacing: 8
+
+                                        Label { text: qsTr("My Own Data Center (Optional)"); font.bold: true; font.pixelSize: 15 }
+                                        CheckBox { id: modcEnabledCheck; text: qsTr("Enable MODC Server Integration (Apps, VMs, Storage, Backups)") }
+                                        GridLayout {
+                                            Layout.fillWidth: true
+                                            visible: modcEnabledCheck.checked
+                                            columns: 2
+                                            columnSpacing: 12
+                                            rowSpacing: 8
+
+                                            TextField { id: modcUrlField; Layout.fillWidth: true; placeholderText: qsTr("Local MODC omarchyd URL") }
+                                            TextField { id: tokenField; Layout.fillWidth: true; echoMode: TextInput.Password; placeholderText: qsTr("Update MODC Device Token (leave blank to keep)") }
+                                        }
+                                    }
                                 }
 
                                 RowLayout {
@@ -1106,6 +1233,11 @@ ApplicationWindow {
                                                 parseInt(pollField.text) || 1500,
                                                 modcEnabledCheck.checked,
                                                 omarchyEnabledCheck.checked,
+                                                omarchyAllowLockCheck.checked,
+                                                omarchyAllowNotifyCheck.checked,
+                                                omarchyAllowThemeCheck.checked,
+                                                omarchyAllowControlsCheck.checked,
+                                                omarchyAllowPowerCheck.checked,
                                                 requirePkiCheck.checked,
                                                 requireTotpReadsCheck.checked,
                                                 pinField.text,
@@ -1134,6 +1266,11 @@ ApplicationWindow {
                                             parseInt(pollField.text) || 1500,
                                             modcEnabledCheck.checked,
                                             omarchyEnabledCheck.checked,
+                                            omarchyAllowLockCheck.checked,
+                                            omarchyAllowNotifyCheck.checked,
+                                            omarchyAllowThemeCheck.checked,
+                                            omarchyAllowControlsCheck.checked,
+                                            omarchyAllowPowerCheck.checked,
                                             requirePkiCheck.checked,
                                             requireTotpReadsCheck.checked,
                                             "",

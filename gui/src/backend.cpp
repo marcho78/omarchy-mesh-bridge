@@ -39,19 +39,25 @@ Backend::Backend(const QString &cliBinary,
     : QObject(parent),
       m_cliBinary(cliBinary),
       m_configOverride(configOverride) {
-    m_allCapabilities = {
+    m_omarchyCapabilities = {
+        QStringLiteral("omarchy:read"),
+        QStringLiteral("omarchy:lock"),
+        QStringLiteral("omarchy:notify"),
+        QStringLiteral("omarchy:theme"),
+        QStringLiteral("omarchy:controls"),
+        QStringLiteral("omarchy:power"),
+        QStringLiteral("tasks:list"),
+        QStringLiteral("tasks:run"),
+    };
+    m_modcCapabilities = {
         QStringLiteral("modc:read"),
         QStringLiteral("modc:apps"),
         QStringLiteral("modc:vms"),
         QStringLiteral("modc:backups"),
         QStringLiteral("modc:theme"),
         QStringLiteral("modc:assistant"),
-        QStringLiteral("omarchy:read"),
-        QStringLiteral("omarchy:lock"),
-        QStringLiteral("omarchy:notify"),
-        QStringLiteral("tasks:list"),
-        QStringLiteral("tasks:run"),
     };
+    m_allCapabilities = m_omarchyCapabilities + m_modcCapabilities;
     if (autoLoad) {
         refreshAll();
     }
@@ -184,6 +190,7 @@ void Backend::refreshAll() {
                const QJsonObject obj = QJsonDocument::fromJson(out).object();
                m_configExists = obj.value(QStringLiteral("configExists")).toBool();
                m_configPath = obj.value(QStringLiteral("configPath")).toString();
+               m_hostname = obj.value(QStringLiteral("hostname")).toString(QStringLiteral("omarchy"));
                m_daemonActive = obj.value(QStringLiteral("daemonActive")).toBool();
                m_hostMode = obj.value(QStringLiteral("hostMode")).toString(QStringLiteral("normal"));
                m_radioUrl = obj.value(QStringLiteral("radioUrl")).toString();
@@ -198,6 +205,11 @@ void Backend::refreshAll() {
                if (!ok)
                    return;
                const QJsonObject obj = QJsonDocument::fromJson(out).object();
+               m_omarchyAllowLock = obj.value(QStringLiteral("omarchyAllowLock")).toBool(true);
+               m_omarchyAllowNotify = obj.value(QStringLiteral("omarchyAllowNotify")).toBool(true);
+               m_omarchyAllowTheme = obj.value(QStringLiteral("omarchyAllowTheme")).toBool(true);
+               m_omarchyAllowControls = obj.value(QStringLiteral("omarchyAllowControls")).toBool(true);
+               m_omarchyAllowPower = obj.value(QStringLiteral("omarchyAllowPower")).toBool(false);
                m_requirePki = obj.value(QStringLiteral("requirePkiWhenAvailable")).toBool(false);
                m_requireTotpForReads = obj.value(QStringLiteral("requireTotpForReads")).toBool(true);
                m_pinConfigured = obj.value(QStringLiteral("pinConfigured")).toBool(false);
@@ -212,6 +224,12 @@ void Backend::refreshAll() {
                const QStringList caps = jsonArrayToStringList(obj.value(QStringLiteral("allCapabilities")).toArray());
                if (!caps.isEmpty())
                    m_allCapabilities = caps;
+               const QStringList omCaps = jsonArrayToStringList(obj.value(QStringLiteral("omarchyCapabilities")).toArray());
+               if (!omCaps.isEmpty())
+                   m_omarchyCapabilities = omCaps;
+               const QStringList mcCaps = jsonArrayToStringList(obj.value(QStringLiteral("modcCapabilities")).toArray());
+               if (!mcCaps.isEmpty())
+                   m_modcCapabilities = mcCaps;
                const QJsonObject map = obj.value(QStringLiteral("profiles")).toObject();
                QVariantList list;
                for (auto it = map.begin(); it != map.end(); ++it) {
@@ -516,6 +534,11 @@ void Backend::saveSettings(const QString &radioUrl,
                            int pollMs,
                            bool modcEnabled,
                            bool omarchyEnabled,
+                           bool omarchyAllowLock,
+                           bool omarchyAllowNotify,
+                           bool omarchyAllowTheme,
+                           bool omarchyAllowControls,
+                           bool omarchyAllowPower,
                            bool requirePki,
                            bool requireTotpForReads,
                            const QString &newPin,
@@ -530,6 +553,11 @@ void Backend::saveSettings(const QString &radioUrl,
         QStringLiteral("--poll-ms"), QString::number(qMax(500, pollMs)),
         QStringLiteral("--modc-enabled"), modcEnabled ? QStringLiteral("true") : QStringLiteral("false"),
         QStringLiteral("--omarchy-enabled"), omarchyEnabled ? QStringLiteral("true") : QStringLiteral("false"),
+        QStringLiteral("--omarchy-allow-lock"), omarchyAllowLock ? QStringLiteral("true") : QStringLiteral("false"),
+        QStringLiteral("--omarchy-allow-notify"), omarchyAllowNotify ? QStringLiteral("true") : QStringLiteral("false"),
+        QStringLiteral("--omarchy-allow-theme"), omarchyAllowTheme ? QStringLiteral("true") : QStringLiteral("false"),
+        QStringLiteral("--omarchy-allow-controls"), omarchyAllowControls ? QStringLiteral("true") : QStringLiteral("false"),
+        QStringLiteral("--omarchy-allow-power"), omarchyAllowPower ? QStringLiteral("true") : QStringLiteral("false"),
         QStringLiteral("--require-pki"), requirePki ? QStringLiteral("true") : QStringLiteral("false"),
         QStringLiteral("--require-totp-for-reads"), requireTotpForReads ? QStringLiteral("true") : QStringLiteral("false"),
     };

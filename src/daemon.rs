@@ -1,5 +1,5 @@
 use crate::auth::{AuthDecision, AuthGate, AuthState, ChallengeOutcome, EnvelopeCheck};
-use crate::config::{format_node_id_hex, load_config, save_secure_json, Config};
+use crate::config::{format_node_id_hex, load_config, save_secure_json, Config, OmarchyConfig};
 use crate::formatter::split_lora_reply;
 use crate::handlers::{ActionPlan, CommandTier, Handler};
 use crate::parser::{parse_command_message, ParsedInput};
@@ -12,7 +12,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -49,6 +49,7 @@ pub struct BridgeDaemon {
     config: Config,
     config_path: Option<PathBuf>,
     config_mtime_ns: Option<u128>,
+    omarchy_shared: Option<Arc<RwLock<OmarchyConfig>>>,
     radio: Arc<dyn RadioAdapter>,
     handlers: Vec<Box<dyn Handler>>,
     auth: AuthGate<ActionPlan>,
@@ -70,12 +71,18 @@ impl BridgeDaemon {
             config,
             config_path,
             config_mtime_ns,
+            omarchy_shared: None,
             radio,
             handlers,
             auth,
             last_seq_id: state.last_seq_id,
             seeded: state.seeded,
         }
+    }
+
+    pub fn with_omarchy_shared(mut self, shared: Arc<RwLock<OmarchyConfig>>) -> Self {
+        self.omarchy_shared = Some(shared);
+        self
     }
 
     fn load_state(path: &Path) -> PersistedState {
@@ -131,6 +138,12 @@ impl BridgeDaemon {
                 let peer_count = next_cfg.security.allowed_peers.len();
                 self.auth.update_config(next_cfg.security.clone());
                 self.config.security = next_cfg.security;
+                self.config.omarchy = next_cfg.omarchy.clone();
+                if let Some(ref shared) = self.omarchy_shared {
+                    if let Ok(mut guard) = shared.write() {
+                        *guard = next_cfg.omarchy;
+                    }
+                }
                 self.config_mtime_ns = next_mtime;
                 self.audit(json!({ "outcome": "config_reloaded", "peers": peer_count }));
                 println!("[bridge] Reloaded security config ({} paired peer(s))", peer_count);
@@ -145,15 +158,20 @@ impl BridgeDaemon {
 
     fn resolve_action(&self, verb: &str, args: &[String]) -> Option<ActionPlan> {
         if verb == "help" {
+            let modc_on = self.config.modc.enabled;
             return Some(ActionPlan {
                 handler_name: "core",
                 tier: CommandTier::Read,
                 capability: "core:help",
                 target: None,
                 summary: "help".into(),
-                run: Box::new(|| {
-                    Box::pin(async {
-                        Ok("Cmds (<totp> <cmd>): status, apps, app restart <id>, vms, vm start <id>, storage, backups, swarm, tasks, run <task>, omarchy session|lock|notify".into())
+                run: Box::new(move || {
+                    Box::pin(async move {
+                        if modc_on {
+                            Ok("Cmds (<totp> <cmd>): status, apps, vms, backups, tasks, run <task>, omarchy session|lock|notify|remind|theme|mute|nightlight|dnd".into())
+                        } else {
+                            Ok("Omarchy (<totp> <cmd>): status, tasks, run <task>, theme [name], omarchy lock|notify <msg>|remind <m> <msg>|mute|mic|nightlight|dnd|battery".into())
+                        }
                     })
                 }),
             });

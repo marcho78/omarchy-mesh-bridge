@@ -146,14 +146,22 @@ Prefix commands with your current 6-digit TOTP code (`482910 <command>`):
 | `theme [slug]` | `modc:read` / `modc:theme` | List or switch Omarchy theme |
 | `approve <id>` / `reject <id>` | `modc:assistant` | Approve or reject a pending MODC Assistant action |
 
-### Omarchy & Tasks
+### Omarchy Desktop & Tasks (Works Standalone — No MODC Required)
 | Command | Capability | Description |
 |---|---|---|
-| `omarchy session` | `omarchy:read` | Hostname, uptime, and load average |
+| `status` / `omarchy session` | `omarchy:read` | Hostname, uptime, load, battery, and active Omarchy theme (`status` answers Omarchy natively when MODC is off) |
+| `omarchy battery` | `omarchy:read` | Laptop battery percentage and draw/charge status |
 | `omarchy lock` | `omarchy:lock` | Lock local Omarchy session (`loginctl lock-session`) |
 | `omarchy notify <message>` | `omarchy:notify` | Send desktop notification (`notify-send`) |
-| `tasks` / `omarchy tasks` | `tasks:list` | List allowlisted tasks & desktop apps |
-| `run <name>` / `omarchy run <name>` | `tasks:run` | Run allowlisted command or launch desktop app (scoped by `allowedTasks`) |
+| `omarchy remind <mins> <msg>` | `omarchy:notify` | Set a native Omarchy reminder (`show` / `clear` also supported) |
+| `omarchy theme [name]` | `omarchy:read` / `omarchy:theme` | List themes or switch live via `omarchy theme set <name>` |
+| `omarchy mute` / `omarchy mic` | `omarchy:controls` | Toggle speaker or microphone mute |
+| `omarchy nightlight` / `omarchy dnd` | `omarchy:controls` | Toggle Omarchy nightlight or Do Not Disturb |
+| `omarchy idle [stay-awake\|allow-idle]` | `omarchy:controls` | Control Omarchy idle/sleep behavior |
+| `omarchy power-profile [name]` | `omarchy:controls` | View or set `power-saver` / `balanced` / `performance` |
+| `omarchy sleep` / `reboot` / `shutdown` | `omarchy:power` | High-privilege power actions (disabled by default in Settings) |
+| `tasks` / `omarchy tasks` | `tasks:list` | List allowlisted custom commands & installed desktop apps |
+| `run <name>` / `omarchy run <name>` | `tasks:run` | Run allowlisted command or launch desktop app on Hyprland (scoped by `allowedTasks`) |
 
 ---
 

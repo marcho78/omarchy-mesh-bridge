@@ -5,7 +5,7 @@ use omarchy_mesh_bridge::config::{
     default_config_path, default_tasks_path, format_node_id_hex, is_safe_profile_id,
     is_safe_task_name, load_config, load_or_default_config, load_tasks_file, parse_node_id,
     save_secure_json, save_tasks_file, Config, PeerEntry, PeerRole, ProfileConfig, TaskEntry,
-    ALL_CAPABILITIES,
+    ALL_CAPABILITIES, MODC_CAPABILITIES, OMARCHY_CAPABILITIES,
 };
 use omarchy_mesh_bridge::daemon::{system_now_ms, BridgeDaemon};
 use omarchy_mesh_bridge::handlers::{modc::ModcHandler, omarchy::OmarchyHandler, Handler};
@@ -20,7 +20,7 @@ use std::io::{self, BufRead, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 #[derive(Parser)]
@@ -173,6 +173,16 @@ enum Commands {
         modc_enabled: Option<bool>,
         #[arg(long)]
         omarchy_enabled: Option<bool>,
+        #[arg(long)]
+        omarchy_allow_lock: Option<bool>,
+        #[arg(long)]
+        omarchy_allow_notify: Option<bool>,
+        #[arg(long)]
+        omarchy_allow_theme: Option<bool>,
+        #[arg(long)]
+        omarchy_allow_controls: Option<bool>,
+        #[arg(long)]
+        omarchy_allow_power: Option<bool>,
         #[arg(long)]
         require_pki: Option<bool>,
         #[arg(long)]
@@ -408,6 +418,11 @@ async fn cmd_status(cfg_path: &Path, json_out: bool, live: bool) -> Result<()> {
     };
 
     if json_out {
+        let hostname = fs::read_to_string("/etc/hostname")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "omarchy".into());
         let profiles_summary: Vec<Value> = cfg
             .security
             .profiles
@@ -417,6 +432,7 @@ async fn cmd_status(cfg_path: &Path, json_out: bool, live: bool) -> Result<()> {
         emit_json_line(&json!({
             "configExists": config_exists,
             "configPath": cfg_path.display().to_string(),
+            "hostname": hostname,
             "daemonActive": daemon_active,
             "hostMode": cfg.security.host_mode,
             "radioUrl": cfg.radio.base_url,
@@ -481,6 +497,8 @@ fn cmd_profiles(cfg_path: &Path, action: ProfileSubcommand) -> Result<()> {
                 emit_json_line(&json!({
                     "hostMode": cfg.security.host_mode,
                     "allCapabilities": ALL_CAPABILITIES,
+                    "omarchyCapabilities": OMARCHY_CAPABILITIES,
+                    "modcCapabilities": MODC_CAPABILITIES,
                     "profiles": cfg.security.profiles,
                 }));
             } else {
@@ -726,6 +744,11 @@ fn cmd_settings(
     poll_ms: Option<u64>,
     modc_enabled: Option<bool>,
     omarchy_enabled: Option<bool>,
+    omarchy_allow_lock: Option<bool>,
+    omarchy_allow_notify: Option<bool>,
+    omarchy_allow_theme: Option<bool>,
+    omarchy_allow_controls: Option<bool>,
+    omarchy_allow_power: Option<bool>,
     require_pki: Option<bool>,
     require_totp_for_reads: Option<bool>,
     pin: Option<String>,
@@ -752,6 +775,26 @@ fn cmd_settings(
     }
     if let Some(v) = omarchy_enabled {
         cfg.omarchy.enabled = v;
+        dirty = true;
+    }
+    if let Some(v) = omarchy_allow_lock {
+        cfg.omarchy.allow_lock = v;
+        dirty = true;
+    }
+    if let Some(v) = omarchy_allow_notify {
+        cfg.omarchy.allow_notify = v;
+        dirty = true;
+    }
+    if let Some(v) = omarchy_allow_theme {
+        cfg.omarchy.allow_theme = v;
+        dirty = true;
+    }
+    if let Some(v) = omarchy_allow_controls {
+        cfg.omarchy.allow_controls = v;
+        dirty = true;
+    }
+    if let Some(v) = omarchy_allow_power {
+        cfg.omarchy.allow_power = v;
         dirty = true;
     }
     if let Some(v) = require_pki {
@@ -787,6 +830,11 @@ fn cmd_settings(
         "modcUrl": cfg.modc.base_url,
         "modcTokenConfigured": !cfg.modc.device_token.is_empty(),
         "omarchyEnabled": cfg.omarchy.enabled,
+        "omarchyAllowLock": cfg.omarchy.allow_lock,
+        "omarchyAllowNotify": cfg.omarchy.allow_notify,
+        "omarchyAllowTheme": cfg.omarchy.allow_theme,
+        "omarchyAllowControls": cfg.omarchy.allow_controls,
+        "omarchyAllowPower": cfg.omarchy.allow_power,
         "requirePkiWhenAvailable": cfg.security.require_pki_when_available,
         "requireTotpForReads": cfg.security.require_totp_for_reads,
         "pinConfigured": !cfg.security.pin.is_empty(),
@@ -1198,18 +1246,22 @@ async fn cmd_test(cfg_path: &Path, json_out: bool) -> Result<()> {
 async fn cmd_run(cfg_path: PathBuf) -> Result<()> {
     let cfg = load_config(&cfg_path)?;
     let radio: Arc<dyn RadioAdapter> = Arc::new(OffGridHttpAdapter::new(&cfg.radio)?);
+    let omarchy_shared = Arc::new(RwLock::new(cfg.omarchy.clone()));
     let mut handlers: Vec<Box<dyn Handler>> = Vec::new();
     if cfg.modc.enabled {
         handlers.push(Box::new(ModcHandler::new(ModcClient::new(&cfg.modc)?)));
     }
     if cfg.omarchy.enabled {
-        handlers.push(Box::new(OmarchyHandler::new(cfg.omarchy.clone())));
+        handlers.push(Box::new(OmarchyHandler::with_shared(
+            omarchy_shared.clone(),
+            !cfg.modc.enabled,
+        )));
     }
 
     let radio_url = cfg.radio.base_url.clone();
     let poll_ms = cfg.radio.poll_interval_ms;
     let mode = cfg.security.host_mode.clone();
-    let mut daemon = BridgeDaemon::new(cfg, Some(cfg_path), radio, handlers);
+    let mut daemon = BridgeDaemon::new(cfg, Some(cfg_path), radio, handlers).with_omarchy_shared(omarchy_shared);
     println!("[bridge] Listening on {} (poll {}ms, hostMode={})", radio_url, poll_ms, mode);
 
     let mut ticker = tokio::time::interval(Duration::from_millis(poll_ms));
@@ -1248,6 +1300,11 @@ async fn main() -> Result<()> {
             poll_ms,
             modc_enabled,
             omarchy_enabled,
+            omarchy_allow_lock,
+            omarchy_allow_notify,
+            omarchy_allow_theme,
+            omarchy_allow_controls,
+            omarchy_allow_power,
             require_pki,
             require_totp_for_reads,
             pin,
@@ -1261,6 +1318,11 @@ async fn main() -> Result<()> {
             poll_ms,
             modc_enabled,
             omarchy_enabled,
+            omarchy_allow_lock,
+            omarchy_allow_notify,
+            omarchy_allow_theme,
+            omarchy_allow_controls,
+            omarchy_allow_power,
             require_pki,
             require_totp_for_reads,
             pin,

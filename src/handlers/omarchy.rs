@@ -5,8 +5,16 @@ use crate::handlers::{ActionPlan, CommandTier, Handler};
 use anyhow::{bail, Result};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::process::Command;
+
+fn is_safe_slug(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
 
 fn read_hostname() -> String {
     fs::read_to_string("/etc/hostname")
@@ -29,6 +37,19 @@ fn read_uptime_and_load() -> (u64, String) {
     (up, load)
 }
 
+fn configure_omarchy_env(cmd: &mut Command) {
+    if std::env::var_os("OMARCHY_PATH").is_none() {
+        cmd.env("OMARCHY_PATH", "/usr/share/omarchy");
+    }
+    let cur_path = std::env::var("PATH").unwrap_or_else(|_| "/usr/local/bin:/usr/bin".into());
+    if !cur_path.contains("/usr/share/omarchy/bin") {
+        cmd.env("PATH", format!("/usr/share/omarchy/bin:{}", cur_path));
+    }
+    if let Some(sig) = discover_hyprland_signature() {
+        cmd.env("HYPRLAND_INSTANCE_SIGNATURE", sig);
+    }
+}
+
 async fn run_exec_no_shell(argv: Vec<String>, timeout_ms: u64) -> Result<String> {
     if argv.is_empty() {
         bail!("Empty exec vector");
@@ -37,6 +58,7 @@ async fn run_exec_no_shell(argv: Vec<String>, timeout_ms: u64) -> Result<String>
     if argv.len() > 1 {
         cmd.args(&argv[1..]);
     }
+    configure_omarchy_env(&mut cmd);
     let output = tokio::time::timeout(Duration::from_millis(timeout_ms.clamp(1000, 30_000)), cmd.output())
         .await
         .map_err(|_| anyhow::anyhow!("task timed out"))??;
@@ -55,6 +77,22 @@ async fn run_exec_no_shell(argv: Vec<String>, timeout_ms: u64) -> Result<String>
         "done".into()
     };
     Ok(text)
+}
+
+async fn run_omarchy_status() -> Result<String> {
+    let (up, load) = read_uptime_and_load();
+    let mut parts = vec![format!("Omarchy {}", read_hostname()), format!("up {}", fmt_uptime(up)), format!("load {}", load)];
+    if let Ok(batt) = run_exec_no_shell(vec!["omarchy".into(), "battery".into(), "status".into()], 3000).await {
+        if !batt.is_empty() && batt != "done" {
+            parts.push(format!("bat {}", batt));
+        }
+    }
+    if let Ok(theme) = run_exec_no_shell(vec!["omarchy".into(), "theme".into(), "current".into()], 3000).await {
+        if !theme.is_empty() && theme != "done" {
+            parts.push(format!("theme {}", theme));
+        }
+    }
+    Ok(parts.join(" · "))
 }
 
 /// Launch a validated XDG desktop application onto the active Hyprland/Wayland session with zero shell interpolation.
@@ -77,14 +115,86 @@ async fn launch_desktop_app(desktop_id: String) -> Result<String> {
 }
 
 pub struct OmarchyHandler {
-    cfg: OmarchyConfig,
-    tasks_path: PathBuf,
+    cfg: Arc<RwLock<OmarchyConfig>>,
+    standalone_status: bool,
 }
 
 impl OmarchyHandler {
     pub fn new(cfg: OmarchyConfig) -> Self {
-        let tasks_path = expand_home(&cfg.tasks_file);
-        Self { cfg, tasks_path }
+        Self::with_shared(Arc::new(RwLock::new(cfg)), false)
+    }
+
+    pub fn with_shared(cfg: Arc<RwLock<OmarchyConfig>>, standalone_status: bool) -> Self {
+        Self { cfg, standalone_status }
+    }
+
+    fn snapshot(&self) -> OmarchyConfig {
+        self.cfg.read().map(|g| g.clone()).unwrap_or_default()
+    }
+
+    fn tasks_path(&self) -> PathBuf {
+        expand_home(&self.snapshot().tasks_file)
+    }
+
+    fn resolve_theme(&self, slug_arg: Option<&str>) -> ActionPlan {
+        let cfg = self.snapshot();
+        let slug = slug_arg.unwrap_or("").trim().to_string();
+        if slug.is_empty() {
+            return ActionPlan {
+                handler_name: "omarchy",
+                tier: CommandTier::Read,
+                capability: "omarchy:read",
+                target: None,
+                summary: "list Omarchy themes".into(),
+                run: Box::new(|| {
+                    Box::pin(async {
+                        let cur = run_exec_no_shell(vec!["omarchy".into(), "theme".into(), "current".into()], 3000)
+                            .await
+                            .unwrap_or_default();
+                        let list = run_exec_no_shell(vec!["omarchy".into(), "theme".into(), "list".into()], 4000)
+                            .await
+                            .unwrap_or_default();
+                        let clipped: String = list.chars().take(110).collect();
+                        Ok(format!("Theme [{}]: {}", cur, clipped))
+                    })
+                }),
+            };
+        }
+        if !cfg.allow_theme {
+            return ActionPlan {
+                handler_name: "omarchy",
+                tier: CommandTier::Read,
+                capability: "omarchy:read",
+                target: None,
+                summary: "theme disabled".into(),
+                run: Box::new(|| Box::pin(async { Ok("ERR: omarchy theme changes disabled in settings".into()) })),
+            };
+        }
+        if !is_safe_slug(&slug) {
+            return ActionPlan {
+                handler_name: "omarchy",
+                tier: CommandTier::Read,
+                capability: "omarchy:read",
+                target: None,
+                summary: "invalid theme name".into(),
+                run: Box::new(|| Box::pin(async { Ok("ERR: invalid theme name".into()) })),
+            };
+        }
+        let summary = format!("omarchy theme set {}", slug);
+        let target = slug.clone();
+        ActionPlan {
+            handler_name: "omarchy",
+            tier: CommandTier::Write,
+            capability: "omarchy:theme",
+            target: Some(target),
+            summary,
+            run: Box::new(move || {
+                Box::pin(async move {
+                    run_exec_no_shell(vec!["omarchy".into(), "theme".into(), "set".into(), slug.clone()], 15_000).await?;
+                    Ok(format!("OK: Omarchy theme set to {}", slug))
+                })
+            }),
+        }
     }
 
     fn resolve_run_task(&self, raw_name: &str) -> ActionPlan {
@@ -99,7 +209,7 @@ impl OmarchyHandler {
                 run: Box::new(|| Box::pin(async { Ok("ERR: invalid task name".into()) })),
             };
         }
-        let tasks = load_tasks_file(&self.tasks_path).tasks;
+        let tasks = load_tasks_file(&self.tasks_path()).tasks;
         let Some(def) = tasks.get(&name).cloned() else {
             return ActionPlan {
                 handler_name: "omarchy",
@@ -181,13 +291,33 @@ impl Handler for OmarchyHandler {
     }
 
     fn resolve(&self, verb: &str, args: &[String]) -> Option<ActionPlan> {
+        let cfg = self.snapshot();
+        if !cfg.enabled {
+            return None;
+        }
+
+        // When MODC is disabled (Omarchy-only host), answer top-level `status` and `theme` natively!
+        if self.standalone_status && verb == "status" {
+            return Some(ActionPlan {
+                handler_name: "omarchy",
+                tier: CommandTier::Read,
+                capability: "omarchy:read",
+                target: None,
+                summary: "Omarchy host status".into(),
+                run: Box::new(|| Box::pin(run_omarchy_status())),
+            });
+        }
+        if self.standalone_status && verb == "theme" {
+            return Some(self.resolve_theme(args.first().map(String::as_str)));
+        }
+
         // Convenient LoRa shorthand: "<totp> run <taskName>" or "<totp> tasks"
         if verb == "run" {
             let name = args.first().map(String::as_str).unwrap_or("");
             return Some(self.resolve_run_task(name));
         }
         if verb == "tasks" {
-            let path = self.tasks_path.clone();
+            let path = self.tasks_path();
             return Some(ActionPlan {
                 handler_name: "omarchy",
                 tier: CommandTier::Read,
@@ -206,6 +336,7 @@ impl Handler for OmarchyHandler {
                 }),
             });
         }
+
         if verb != "omarchy" {
             return None;
         }
@@ -218,22 +349,30 @@ impl Handler for OmarchyHandler {
                 capability: "omarchy:read",
                 target: None,
                 summary: "Omarchy host session status".into(),
+                run: Box::new(|| Box::pin(run_omarchy_status())),
+            }),
+            "battery" => Some(ActionPlan {
+                handler_name: "omarchy",
+                tier: CommandTier::Read,
+                capability: "omarchy:read",
+                target: None,
+                summary: "Omarchy battery status".into(),
                 run: Box::new(|| {
                     Box::pin(async {
-                        let (up, load) = read_uptime_and_load();
-                        Ok(format!("Omarchy {} · up {} · load {}", read_hostname(), fmt_uptime(up), load))
+                        let out = run_exec_no_shell(vec!["omarchy".into(), "battery".into(), "status".into()], 4000).await?;
+                        Ok(format!("Battery: {}", out))
                     })
                 }),
             }),
             "lock" => {
-                if !self.cfg.allow_lock {
+                if !cfg.allow_lock {
                     return Some(ActionPlan {
                         handler_name: "omarchy",
                         tier: CommandTier::Read,
                         capability: "omarchy:read",
                         target: None,
                         summary: "lock disabled".into(),
-                        run: Box::new(|| Box::pin(async { Ok("ERR: omarchy lock disabled in config".into()) })),
+                        run: Box::new(|| Box::pin(async { Ok("ERR: omarchy lock disabled in settings".into()) })),
                     });
                 }
                 Some(ActionPlan {
@@ -251,14 +390,14 @@ impl Handler for OmarchyHandler {
                 })
             }
             "notify" => {
-                if !self.cfg.allow_notify {
+                if !cfg.allow_notify {
                     return Some(ActionPlan {
                         handler_name: "omarchy",
                         tier: CommandTier::Read,
                         capability: "omarchy:read",
                         target: None,
                         summary: "notify disabled".into(),
-                        run: Box::new(|| Box::pin(async { Ok("ERR: omarchy notify disabled in config".into()) })),
+                        run: Box::new(|| Box::pin(async { Ok("ERR: omarchy notify disabled in settings".into()) })),
                     });
                 }
                 let msg = args.get(1..).map(|s| s.join(" ")).unwrap_or_default().trim().to_string();
@@ -297,8 +436,282 @@ impl Handler for OmarchyHandler {
                     }),
                 })
             }
+            "remind" | "reminder" => {
+                let arg1 = args.get(1).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+                if arg1.is_empty() || arg1 == "show" || arg1 == "list" {
+                    return Some(ActionPlan {
+                        handler_name: "omarchy",
+                        tier: CommandTier::Read,
+                        capability: "omarchy:read",
+                        target: None,
+                        summary: "show Omarchy reminders".into(),
+                        run: Box::new(|| {
+                            Box::pin(async {
+                                let out = run_exec_no_shell(vec!["omarchy".into(), "reminder".into(), "show".into()], 4000).await?;
+                                Ok(format!("Reminders: {}", out))
+                            })
+                        }),
+                    });
+                }
+                if !cfg.allow_notify {
+                    return Some(ActionPlan {
+                        handler_name: "omarchy",
+                        tier: CommandTier::Read,
+                        capability: "omarchy:read",
+                        target: None,
+                        summary: "reminders disabled".into(),
+                        run: Box::new(|| Box::pin(async { Ok("ERR: omarchy notify/reminders disabled in settings".into()) })),
+                    });
+                }
+                if arg1 == "clear" {
+                    return Some(ActionPlan {
+                        handler_name: "omarchy",
+                        tier: CommandTier::Write,
+                        capability: "omarchy:notify",
+                        target: None,
+                        summary: "clear Omarchy reminders".into(),
+                        run: Box::new(|| {
+                            Box::pin(async {
+                                run_exec_no_shell(vec!["omarchy".into(), "reminder".into(), "clear".into()], 4000).await?;
+                                Ok("OK: reminders cleared".into())
+                            })
+                        }),
+                    });
+                }
+                let Ok(mins) = arg1.parse::<u32>() else {
+                    return Some(ActionPlan {
+                        handler_name: "omarchy",
+                        tier: CommandTier::Read,
+                        capability: "omarchy:read",
+                        target: None,
+                        summary: "remind usage".into(),
+                        run: Box::new(|| Box::pin(async { Ok("Usage: omarchy remind <minutes> <msg> | show | clear".into()) })),
+                    });
+                };
+                let mins = mins.clamp(1, 1440);
+                let msg = args.get(2..).map(|s| s.join(" ")).unwrap_or_default().trim().to_string();
+                let clipped: String = if msg.is_empty() {
+                    "Off-Grid LoRa reminder".into()
+                } else {
+                    msg.chars().take(120).collect()
+                };
+                Some(ActionPlan {
+                    handler_name: "omarchy",
+                    tier: CommandTier::Write,
+                    capability: "omarchy:notify",
+                    target: None,
+                    summary: format!("set {}m reminder", mins),
+                    run: Box::new(move || {
+                        Box::pin(async move {
+                            run_exec_no_shell(
+                                vec!["omarchy".into(), "reminder".into(), mins.to_string(), clipped],
+                                5000,
+                            )
+                            .await?;
+                            Ok(format!("OK: reminder set for {}m", mins))
+                        })
+                    }),
+                })
+            }
+            "theme" => Some(self.resolve_theme(args.get(1).map(String::as_str))),
+            "mute" | "mic" | "nightlight" | "dnd" | "idle" | "power-profile" | "powerprofile" => {
+                if !cfg.allow_controls {
+                    return Some(ActionPlan {
+                        handler_name: "omarchy",
+                        tier: CommandTier::Read,
+                        capability: "omarchy:read",
+                        target: None,
+                        summary: "controls disabled".into(),
+                        run: Box::new(|| Box::pin(async { Ok("ERR: omarchy desktop controls disabled in settings".into()) })),
+                    });
+                }
+                match sub.as_str() {
+                    "mute" => Some(ActionPlan {
+                        handler_name: "omarchy",
+                        tier: CommandTier::Write,
+                        capability: "omarchy:controls",
+                        target: None,
+                        summary: "toggle audio output mute".into(),
+                        run: Box::new(|| {
+                            Box::pin(async {
+                                run_exec_no_shell(
+                                    vec!["wpctl".into(), "set-mute".into(), "@DEFAULT_AUDIO_SINK@".into(), "toggle".into()],
+                                    4000,
+                                )
+                                .await?;
+                                Ok("OK: toggled audio mute".into())
+                            })
+                        }),
+                    }),
+                    "mic" => Some(ActionPlan {
+                        handler_name: "omarchy",
+                        tier: CommandTier::Write,
+                        capability: "omarchy:controls",
+                        target: None,
+                        summary: "toggle microphone mute".into(),
+                        run: Box::new(|| {
+                            Box::pin(async {
+                                run_exec_no_shell(vec!["omarchy".into(), "audio".into(), "input".into(), "mute".into()], 4000).await?;
+                                Ok("OK: toggled mic mute".into())
+                            })
+                        }),
+                    }),
+                    "nightlight" => Some(ActionPlan {
+                        handler_name: "omarchy",
+                        tier: CommandTier::Write,
+                        capability: "omarchy:controls",
+                        target: None,
+                        summary: "toggle Omarchy nightlight".into(),
+                        run: Box::new(|| {
+                            Box::pin(async {
+                                run_exec_no_shell(vec!["omarchy".into(), "toggle".into(), "nightlight".into()], 4000).await?;
+                                Ok("OK: toggled nightlight".into())
+                            })
+                        }),
+                    }),
+                    "dnd" => Some(ActionPlan {
+                        handler_name: "omarchy",
+                        tier: CommandTier::Write,
+                        capability: "omarchy:controls",
+                        target: None,
+                        summary: "toggle Omarchy Do Not Disturb".into(),
+                        run: Box::new(|| {
+                            Box::pin(async {
+                                run_exec_no_shell(
+                                    vec!["omarchy".into(), "toggle".into(), "notification".into(), "silencing".into()],
+                                    4000,
+                                )
+                                .await?;
+                                Ok("OK: toggled notification DND".into())
+                            })
+                        }),
+                    }),
+                    "idle" => {
+                        let mode = args.get(1).map(|s| s.to_ascii_lowercase()).unwrap_or_else(|| "toggle".into());
+                        let valid_mode = match mode.as_str() {
+                            "toggle" | "stay-awake" | "allow-idle" | "status" => mode,
+                            _ => {
+                                return Some(ActionPlan {
+                                    handler_name: "omarchy",
+                                    tier: CommandTier::Read,
+                                    capability: "omarchy:read",
+                                    target: None,
+                                    summary: "idle usage".into(),
+                                    run: Box::new(|| Box::pin(async { Ok("Usage: omarchy idle [toggle|stay-awake|allow-idle|status]".into()) })),
+                                });
+                            }
+                        };
+                        let is_read = valid_mode == "status";
+                        Some(ActionPlan {
+                            handler_name: "omarchy",
+                            tier: if is_read { CommandTier::Read } else { CommandTier::Write },
+                            capability: if is_read { "omarchy:read" } else { "omarchy:controls" },
+                            target: None,
+                            summary: format!("omarchy idle {}", valid_mode),
+                            run: Box::new(move || {
+                                Box::pin(async move {
+                                    let out = run_exec_no_shell(
+                                        vec!["omarchy".into(), "toggle".into(), "idle".into(), valid_mode.clone()],
+                                        4000,
+                                    )
+                                    .await?;
+                                    Ok(format!("OK(idle {}): {}", valid_mode, out))
+                                })
+                            }),
+                        })
+                    }
+                    _ => {
+                        let prof = args.get(1).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+                        if prof.is_empty() {
+                            return Some(ActionPlan {
+                                handler_name: "omarchy",
+                                tier: CommandTier::Read,
+                                capability: "omarchy:read",
+                                target: None,
+                                summary: "list power profiles".into(),
+                                run: Box::new(|| {
+                                    Box::pin(async {
+                                        let out = run_exec_no_shell(
+                                            vec!["omarchy".into(), "powerprofiles".into(), "list".into(), "--active-state".into()],
+                                            4000,
+                                        )
+                                        .await?;
+                                        Ok(format!("Power: {}", out))
+                                    })
+                                }),
+                            });
+                        }
+                        if !matches!(prof.as_str(), "power-saver" | "balanced" | "performance") {
+                            return Some(ActionPlan {
+                                handler_name: "omarchy",
+                                tier: CommandTier::Read,
+                                capability: "omarchy:read",
+                                target: None,
+                                summary: "power-profile usage".into(),
+                                run: Box::new(|| Box::pin(async { Ok("Usage: omarchy power-profile [power-saver|balanced|performance]".into()) })),
+                            });
+                        }
+                        Some(ActionPlan {
+                            handler_name: "omarchy",
+                            tier: CommandTier::Write,
+                            capability: "omarchy:controls",
+                            target: None,
+                            summary: format!("set power profile {}", prof),
+                            run: Box::new(move || {
+                                Box::pin(async move {
+                                    run_exec_no_shell(
+                                        vec!["omarchy".into(), "powerprofiles".into(), "set".into(), "autodetect".into(), prof.clone()],
+                                        5000,
+                                    )
+                                    .await?;
+                                    Ok(format!("OK: power profile set to {}", prof))
+                                })
+                            }),
+                        })
+                    }
+                }
+            }
+            "sleep" | "suspend" | "reboot" | "shutdown" => {
+                if !cfg.allow_power {
+                    return Some(ActionPlan {
+                        handler_name: "omarchy",
+                        tier: CommandTier::Read,
+                        capability: "omarchy:read",
+                        target: None,
+                        summary: "power actions disabled".into(),
+                        run: Box::new(|| Box::pin(async { Ok("ERR: omarchy sleep/reboot/shutdown disabled in settings".into()) })),
+                    });
+                }
+                let action = sub.clone();
+                let summary = format!("omarchy {}", action);
+                Some(ActionPlan {
+                    handler_name: "omarchy",
+                    tier: CommandTier::Write,
+                    capability: "omarchy:power",
+                    target: None,
+                    summary,
+                    run: Box::new(move || {
+                        Box::pin(async move {
+                            match action.as_str() {
+                                "sleep" | "suspend" => {
+                                    run_exec_no_shell(vec!["systemctl".into(), "suspend".into()], 8000).await?;
+                                    Ok(format!("OK: suspending {}", read_hostname()))
+                                }
+                                "reboot" => {
+                                    run_exec_no_shell(vec!["omarchy".into(), "system".into(), "reboot".into()], 8000).await?;
+                                    Ok(format!("OK: rebooting {}", read_hostname()))
+                                }
+                                _ => {
+                                    run_exec_no_shell(vec!["omarchy".into(), "system".into(), "shutdown".into()], 8000).await?;
+                                    Ok(format!("OK: shutting down {}", read_hostname()))
+                                }
+                            }
+                        })
+                    }),
+                })
+            }
             "tasks" => {
-                let path = self.tasks_path.clone();
+                let path = self.tasks_path();
                 Some(ActionPlan {
                     handler_name: "omarchy",
                     tier: CommandTier::Read,
@@ -328,7 +741,9 @@ impl Handler for OmarchyHandler {
                 target: None,
                 summary: "omarchy usage".into(),
                 run: Box::new(|| {
-                    Box::pin(async { Ok("Usage: omarchy session|lock|notify <msg>|tasks|run <task>".into()) })
+                    Box::pin(async {
+                        Ok("Omarchy: session|battery|lock|notify <msg>|remind <m> <msg>|theme [name]|mute|mic|nightlight|dnd|idle|power-profile|sleep|reboot|tasks|run <name>".into())
+                    })
                 }),
             }),
         }
