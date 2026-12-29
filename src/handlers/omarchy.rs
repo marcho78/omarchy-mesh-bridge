@@ -136,6 +136,97 @@ impl OmarchyHandler {
         expand_home(&self.snapshot().tasks_file)
     }
 
+    /// Resolve a user-provided task or app query against the allowlisted tasks.json:
+    ///   1. Exact lowercase task key (e.g. "omacalc", "omarchy-browser", "uptime")
+    ///   2. Exact lowercase desktopId for desktop-app tasks
+    ///   3. Case-insensitive description match (e.g. "calculator" -> "omacalc", "browser" -> "omarchy-browser")
+    ///   4. Unique suffix match after stripping "omarchy-" (e.g. "browser" -> "omarchy-browser")
+    fn find_allowlisted_task_key(&self, raw_query: &str) -> Option<String> {
+        let q = raw_query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return None;
+        }
+        let tasks = load_tasks_file(&self.tasks_path()).tasks;
+        if tasks.contains_key(&q) {
+            return Some(q);
+        }
+        let mut by_desktop: Vec<String> = Vec::new();
+        let mut by_desc: Vec<String> = Vec::new();
+        let mut by_suffix: Vec<String> = Vec::new();
+        for (key, def) in &tasks {
+            if let Some(ref did) = def.desktop_id {
+                if did.trim().eq_ignore_ascii_case(&q) {
+                    by_desktop.push(key.clone());
+                }
+            }
+            if !def.description.trim().is_empty() && def.description.trim().eq_ignore_ascii_case(&q) {
+                by_desc.push(key.clone());
+            }
+            if let Some(rest) = key.strip_prefix("omarchy-") {
+                if rest.eq_ignore_ascii_case(&q) {
+                    by_suffix.push(key.clone());
+                }
+            }
+        }
+        if by_desktop.len() == 1 {
+            return by_desktop.into_iter().next();
+        }
+        if by_desc.len() == 1 {
+            return by_desc.into_iter().next();
+        }
+        if by_suffix.len() == 1 {
+            return by_suffix.into_iter().next();
+        }
+        None
+    }
+
+    fn resolve_open_app(&self, raw_query: &str) -> ActionPlan {
+        let query = raw_query.trim().to_string();
+        if query.is_empty() {
+            let path = self.tasks_path();
+            return ActionPlan {
+                handler_name: "omarchy",
+                tier: CommandTier::Read,
+                capability: "tasks:list",
+                target: None,
+                summary: "open usage".into(),
+                run: Box::new(move || {
+                    Box::pin(async move {
+                        let apps: Vec<String> = load_tasks_file(&path)
+                            .tasks
+                            .into_iter()
+                            .filter(|(_, d)| d.kind.eq_ignore_ascii_case("desktop-app"))
+                            .map(|(k, _)| k)
+                            .collect();
+                        if apps.is_empty() {
+                            Ok("Usage: open <app> (add apps in Mesh Bridge Manager -> Commands & Apps)".into())
+                        } else {
+                            Ok(format!("Allowed apps: {} (send '<totp> open <app>')", apps.join(", ")))
+                        }
+                    })
+                }),
+            };
+        }
+        if let Some(key) = self.find_allowlisted_task_key(&query) {
+            return self.resolve_run_task(&key);
+        }
+        ActionPlan {
+            handler_name: "omarchy",
+            tier: CommandTier::Read,
+            capability: "tasks:list",
+            target: None,
+            summary: format!("app '{}' not allowlisted", query),
+            run: Box::new(move || {
+                Box::pin(async move {
+                    Ok(format!(
+                        "ERR: '{}' not allowlisted — enable it in Mesh Bridge Manager -> Commands & Apps",
+                        query
+                    ))
+                })
+            }),
+        }
+    }
+
     fn resolve_theme(&self, slug_arg: Option<&str>) -> ActionPlan {
         let cfg = self.snapshot();
         let slug = slug_arg.unwrap_or("").trim().to_string();
@@ -198,7 +289,10 @@ impl OmarchyHandler {
     }
 
     fn resolve_run_task(&self, raw_name: &str) -> ActionPlan {
-        let name = raw_name.trim().to_ascii_lowercase();
+        let resolved = self
+            .find_allowlisted_task_key(raw_name)
+            .unwrap_or_else(|| raw_name.trim().to_ascii_lowercase());
+        let name = resolved;
         if !is_safe_task_name(&name) {
             return ActionPlan {
                 handler_name: "omarchy",
@@ -311,12 +405,19 @@ impl Handler for OmarchyHandler {
             return Some(self.resolve_theme(args.first().map(String::as_str)));
         }
 
-        // Convenient LoRa shorthand: "<totp> run <taskName>" or "<totp> tasks"
-        if verb == "run" {
-            let name = args.first().map(String::as_str).unwrap_or("");
-            return Some(self.resolve_run_task(name));
+        // Convenient LoRa shorthands:
+        //   "<totp> open <app>"  -> launch allowlisted app (matches key, desktopId, or friendly name)
+        //   "<totp> run <task>"  -> run allowlisted task or app
+        //   "<totp> tasks"       -> list allowlisted tasks & apps
+        if verb == "open" || verb == "launch" {
+            let query = args.join(" ");
+            return Some(self.resolve_open_app(&query));
         }
-        if verb == "tasks" {
+        if verb == "run" {
+            let name = args.join(" ");
+            return Some(self.resolve_run_task(&name));
+        }
+        if verb == "tasks" || (verb == "apps" && self.standalone_status) {
             let path = self.tasks_path();
             return Some(ActionPlan {
                 handler_name: "omarchy",
@@ -338,6 +439,13 @@ impl Handler for OmarchyHandler {
         }
 
         if verb != "omarchy" {
+            // Bare task/app shorthand (e.g. "<totp> omacalc", "<totp> uptime", "<totp> browser")
+            // Only matches entries explicitly allowlisted in tasks.json; never shadows built-in verbs.
+            if args.is_empty() {
+                if let Some(key) = self.find_allowlisted_task_key(verb) {
+                    return Some(self.resolve_run_task(&key));
+                }
+            }
             return None;
         }
 
@@ -730,9 +838,13 @@ impl Handler for OmarchyHandler {
                     }),
                 })
             }
+            "open" | "launch" => {
+                let query = args.get(1..).map(|s| s.join(" ")).unwrap_or_default();
+                Some(self.resolve_open_app(&query))
+            }
             "run" => {
-                let name = args.get(1).map(String::as_str).unwrap_or("");
-                Some(self.resolve_run_task(name))
+                let name = args.get(1..).map(|s| s.join(" ")).unwrap_or_default();
+                Some(self.resolve_run_task(&name))
             }
             _ => Some(ActionPlan {
                 handler_name: "omarchy",
@@ -742,10 +854,100 @@ impl Handler for OmarchyHandler {
                 summary: "omarchy usage".into(),
                 run: Box::new(|| {
                     Box::pin(async {
-                        Ok("Omarchy: session|battery|lock|notify <msg>|remind <m> <msg>|theme [name]|mute|mic|nightlight|dnd|idle|power-profile|sleep|reboot|tasks|run <name>".into())
+                        Ok("Omarchy: session|battery|lock|notify <msg>|remind <m> <msg>|theme [name]|mute|mic|nightlight|dnd|idle|power-profile|sleep|reboot|tasks|open <app>|run <name>".into())
                     })
                 }),
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{save_tasks_file, TaskEntry, TasksFile};
+
+    #[test]
+    fn resolves_open_run_and_bare_allowlisted_tasks_only() {
+        let dir = std::env::temp_dir().join(format!("omarchy-handler-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let tasks_path = dir.join("tasks.json");
+
+        let mut tf = TasksFile::default();
+        tf.tasks.insert(
+            "omacalc".into(),
+            TaskEntry {
+                description: "Calculator".into(),
+                kind: "desktop-app".into(),
+                tier: "write".into(),
+                exec: vec![],
+                desktop_id: Some("omacalc".into()),
+                timeout_ms: 8000,
+            },
+        );
+        tf.tasks.insert(
+            "omarchy-browser".into(),
+            TaskEntry {
+                description: "Browser".into(),
+                kind: "desktop-app".into(),
+                tier: "write".into(),
+                exec: vec![],
+                desktop_id: Some("omarchy-browser".into()),
+                timeout_ms: 8000,
+            },
+        );
+        tf.tasks.insert(
+            "uptime".into(),
+            TaskEntry {
+                description: "Show host uptime".into(),
+                kind: "exec".into(),
+                tier: "read".into(),
+                exec: vec!["uptime".into(), "-p".into()],
+                desktop_id: None,
+                timeout_ms: 5000,
+            },
+        );
+        save_tasks_file(&tasks_path, &tf).unwrap();
+
+        let cfg = OmarchyConfig {
+            enabled: true,
+            tasks_file: tasks_path.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let handler = OmarchyHandler::with_shared(Arc::new(RwLock::new(cfg)), true);
+
+        // open <key>, open <friendly description>, open <omarchy- suffix>
+        let p1 = handler.resolve("open", &["omacalc".into()]).unwrap();
+        assert_eq!(p1.capability, "tasks:run");
+        assert_eq!(p1.target.as_deref(), Some("omacalc"));
+
+        let p2 = handler.resolve("open", &["Calculator".into()]).unwrap();
+        assert_eq!(p2.capability, "tasks:run");
+        assert_eq!(p2.target.as_deref(), Some("omacalc"));
+
+        let p3 = handler.resolve("open", &["browser".into()]).unwrap();
+        assert_eq!(p3.capability, "tasks:run");
+        assert_eq!(p3.target.as_deref(), Some("omarchy-browser"));
+
+        // Bare task/app shorthand
+        let p4 = handler.resolve("omacalc", &[]).unwrap();
+        assert_eq!(p4.capability, "tasks:run");
+        assert_eq!(p4.target.as_deref(), Some("omacalc"));
+
+        let p5 = handler.resolve("uptime", &[]).unwrap();
+        assert_eq!(p5.capability, "tasks:run");
+        assert_eq!(p5.tier, CommandTier::Read);
+        assert_eq!(p5.target.as_deref(), Some("uptime"));
+
+        // Unlisted app via open returns safe read-tier error hint (NOT tasks:run!)
+        let p6 = handler.resolve("open", &["evil-app".into()]).unwrap();
+        assert_eq!(p6.capability, "tasks:list");
+        assert_eq!(p6.target, None);
+
+        // Unlisted bare verb returns None (falls through to unknown_cmd)
+        assert!(handler.resolve("evil-app", &[]).is_none());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -168,9 +168,9 @@ impl BridgeDaemon {
                 run: Box::new(move || {
                     Box::pin(async move {
                         if modc_on {
-                            Ok("Cmds (<totp> <cmd>): status, apps, vms, backups, tasks, run <task>, omarchy session|lock|notify|remind|theme|mute|nightlight|dnd".into())
+                            Ok("Cmds (<totp> <cmd>): status, apps, vms, backups, tasks, open <app>, run <task>, omarchy session|lock|notify|remind|theme|mute|nightlight|dnd".into())
                         } else {
-                            Ok("Omarchy (<totp> <cmd>): status, tasks, run <task>, theme [name], omarchy lock|notify <msg>|remind <m> <msg>|mute|mic|nightlight|dnd|battery".into())
+                            Ok("Omarchy (<totp> <cmd>): status, tasks, open <app>, run <task>, theme [name], omarchy lock|notify <msg>|remind <m> <msg>|mute|mic|nightlight|dnd|battery".into())
                         }
                     })
                 }),
