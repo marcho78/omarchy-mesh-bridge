@@ -10,16 +10,47 @@
   "security": {
     "requireDm": true,
     "requirePkiWhenAvailable": false,
+    "hostMode": "normal",
     "allowedPeers": [
       {
         "nodeId": 552456079,
         "nodeIdHex": "!20edcf8f",
         "label": "My T-Deck Plus",
         "role": "owner",
+        "profile": "home-admin",
         "totpSecret": "GENERATED_LOCALLY_BY_PAIR_COMMAND",
         "requirePki": false
       }
     ],
+    "profiles": {
+      "home-admin": {
+        "label": "Home Admin",
+        "description": "Full control over MODC services, VMs, Omarchy actions, and all allowlisted tasks/apps.",
+        "capabilities": [
+          "modc:read", "modc:apps", "modc:vms", "modc:backups", "modc:theme", "modc:assistant",
+          "omarchy:read", "omarchy:lock", "omarchy:notify", "tasks:list", "tasks:run"
+        ],
+        "allowedModcApps": ["*"],
+        "allowedModcVms": ["*"],
+        "allowedTasks": ["*"]
+      },
+      "travel-gobag": {
+        "label": "Travel / Go-Bag",
+        "description": "Safe field profile: read status, lock/notify host, and selected low-risk tasks only.",
+        "capabilities": ["modc:read", "omarchy:read", "omarchy:lock", "omarchy:notify", "tasks:list", "tasks:run"],
+        "allowedModcApps": [],
+        "allowedModcVms": [],
+        "allowedTasks": ["uptime", "disk-free"]
+      },
+      "observer": {
+        "label": "Read-Only Observer",
+        "description": "Status, storage, backups, and host session telemetry only.",
+        "capabilities": ["modc:read", "omarchy:read", "tasks:list"],
+        "allowedModcApps": [],
+        "allowedModcVms": [],
+        "allowedTasks": []
+      }
+    },
     "totpSecret": "",
     "pin": "",
     "requireTotpForReads": true,

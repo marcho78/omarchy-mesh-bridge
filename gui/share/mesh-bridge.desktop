@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Mesh Bridge
+Comment=Manage Off-Grid LoRa profiles, devices, and allowed commands
+Exec=mesh-bridge
+Icon=mesh-bridge
+Terminal=false
+Categories=Network;Utility;Settings;
+StartupWMClass=mesh-bridge

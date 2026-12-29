@@ -1,10 +1,25 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use zeroize::{Zeroize, ZeroizeOnDrop};
+
+pub const ALL_CAPABILITIES: &[&str] = &[
+    "modc:read",
+    "modc:apps",
+    "modc:vms",
+    "modc:backups",
+    "modc:theme",
+    "modc:assistant",
+    "omarchy:read",
+    "omarchy:lock",
+    "omarchy:notify",
+    "tasks:list",
+    "tasks:run",
+];
 
 pub fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
@@ -79,12 +94,125 @@ pub fn format_node_id_hex(id: u32) -> String {
     format!("!{:08x}", id)
 }
 
+pub fn is_safe_profile_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 32
+        && id.as_bytes()[0].is_ascii_alphanumeric()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_'))
+}
+
+pub fn is_safe_task_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 48
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum PeerRole {
     #[default]
     Owner,
     Readonly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileConfig {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    #[serde(default)]
+    pub allowed_modc_apps: Vec<String>,
+    #[serde(default)]
+    pub allowed_modc_vms: Vec<String>,
+    #[serde(default)]
+    pub allowed_tasks: Vec<String>,
+}
+
+impl ProfileConfig {
+    fn list_allows(list: &[String], target: &str) -> bool {
+        list.iter()
+            .any(|item| item == "*" || item.eq_ignore_ascii_case(target))
+    }
+
+    pub fn allows(&self, capability: &str, target: Option<&str>) -> bool {
+        if capability == "core:help" {
+            return true;
+        }
+        let cap_ok = self
+            .capabilities
+            .iter()
+            .any(|c| c == "*" || c == capability);
+        if !cap_ok {
+            return false;
+        }
+        if let Some(t) = target {
+            match capability {
+                "modc:apps" => return Self::list_allows(&self.allowed_modc_apps, t),
+                "modc:vms" => return Self::list_allows(&self.allowed_modc_vms, t),
+                "tasks:run" => return Self::list_allows(&self.allowed_tasks, t),
+                _ => {}
+            }
+        }
+        true
+    }
+}
+
+pub fn default_profiles() -> BTreeMap<String, ProfileConfig> {
+    let mut map = BTreeMap::new();
+    map.insert(
+        "home-admin".into(),
+        ProfileConfig {
+            label: "Home Admin".into(),
+            description: "Full control over MODC services, VMs, Omarchy actions, and all allowlisted tasks/apps.".into(),
+            capabilities: ALL_CAPABILITIES.iter().map(|s| (*s).to_string()).collect(),
+            allowed_modc_apps: vec!["*".into()],
+            allowed_modc_vms: vec!["*".into()],
+            allowed_tasks: vec!["*".into()],
+        },
+    );
+    map.insert(
+        "travel-gobag".into(),
+        ProfileConfig {
+            label: "Travel / Go-Bag".into(),
+            description: "Safe field profile: read status, lock/notify host, and run selected low-risk tasks only.".into(),
+            capabilities: vec![
+                "modc:read".into(),
+                "omarchy:read".into(),
+                "omarchy:lock".into(),
+                "omarchy:notify".into(),
+                "tasks:list".into(),
+                "tasks:run".into(),
+            ],
+            allowed_modc_apps: Vec::new(),
+            allowed_modc_vms: Vec::new(),
+            allowed_tasks: vec!["uptime".into(), "disk-free".into()],
+        },
+    );
+    map.insert(
+        "observer".into(),
+        ProfileConfig {
+            label: "Read-Only Observer".into(),
+            description: "Status, storage, backups, and host session telemetry only — zero write actions.".into(),
+            capabilities: vec![
+                "modc:read".into(),
+                "omarchy:read".into(),
+                "tasks:list".into(),
+            ],
+            allowed_modc_apps: Vec::new(),
+            allowed_modc_vms: Vec::new(),
+            allowed_tasks: Vec::new(),
+        },
+    );
+    map
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
@@ -102,6 +230,9 @@ pub struct PeerEntry {
     #[zeroize(skip)]
     pub role: PeerRole,
     #[serde(default)]
+    #[zeroize(skip)]
+    pub profile: String,
+    #[serde(default)]
     pub totp_secret: String,
     #[serde(default)]
     #[zeroize(skip)]
@@ -109,6 +240,19 @@ pub struct PeerEntry {
     #[serde(default)]
     #[zeroize(skip)]
     pub paired_at: Option<String>,
+}
+
+impl PeerEntry {
+    pub fn effective_profile_id(&self) -> &str {
+        let p = self.profile.trim();
+        if !p.is_empty() {
+            return p;
+        }
+        match self.role {
+            PeerRole::Owner => "home-admin",
+            PeerRole::Readonly => "observer",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
@@ -173,6 +317,14 @@ pub struct SecurityConfig {
     #[serde(default = "default_lockout_sec")]
     #[zeroize(skip)]
     pub lockout_sec: u64,
+    /// Host-level override mode: "normal", "paused", or "profile:<profile-id>" (ceiling intersection).
+    #[serde(default = "default_host_mode")]
+    #[zeroize(skip)]
+    pub host_mode: String,
+    /// Reusable capability/skill profiles assigned to paired devices or host ceiling mode.
+    #[serde(default)]
+    #[zeroize(skip)]
+    pub profiles: BTreeMap<String, ProfileConfig>,
 }
 
 impl Default for SecurityConfig {
@@ -187,6 +339,8 @@ impl Default for SecurityConfig {
             challenge_ttl_sec: default_challenge_ttl(),
             max_failed_attempts: default_max_failures(),
             lockout_sec: default_lockout_sec(),
+            host_mode: default_host_mode(),
+            profiles: default_profiles(),
         }
     }
 }
@@ -267,6 +421,12 @@ impl Config {
         self.security.challenge_ttl_sec = self.security.challenge_ttl_sec.clamp(30, 300);
         self.security.max_failed_attempts = self.security.max_failed_attempts.max(3);
         self.security.lockout_sec = self.security.lockout_sec.max(60);
+        if self.security.host_mode.trim().is_empty() {
+            self.security.host_mode = default_host_mode();
+        }
+        if self.security.profiles.is_empty() {
+            self.security.profiles = default_profiles();
+        }
         self.modc.base_url = self.modc.base_url.trim_end_matches('/').to_string();
         for p in &mut self.security.allowed_peers {
             if p.node_id_hex.is_empty() {
@@ -290,11 +450,51 @@ impl Config {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskEntry {
+    #[serde(default)]
+    pub description: String,
+    /// "exec" (fixed argv array, zero shell) or "desktop-app" (XDG desktop ID launched on Hyprland/Wayland).
+    #[serde(default = "default_task_kind")]
+    pub kind: String,
+    #[serde(default = "default_task_tier")]
+    pub tier: String,
+    #[serde(default)]
+    pub exec: Vec<String>,
+    #[serde(default)]
+    pub desktop_id: Option<String>,
+    #[serde(default = "default_task_timeout")]
+    pub timeout_ms: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TasksFile {
+    #[serde(default)]
+    pub tasks: BTreeMap<String, TaskEntry>,
+}
+
+pub fn load_tasks_file(path: &Path) -> TasksFile {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return TasksFile::default();
+    };
+    serde_json::from_str::<TasksFile>(&raw).unwrap_or_default()
+}
+
+pub fn save_tasks_file(path: &Path, tasks: &TasksFile) -> Result<()> {
+    save_secure_json(path, tasks)
+}
+
 pub fn load_config(path: &Path) -> Result<Config> {
     let raw = fs::read_to_string(path)
         .with_context(|| format!("Config not found at {}. Run: omarchy-mesh-bridge init", path.display()))?;
     let cfg: Config = serde_json::from_str(&raw).context("Invalid config JSON")?;
     Ok(cfg.normalize())
+}
+
+pub fn load_or_default_config(path: &Path) -> Config {
+    load_config(path).unwrap_or_else(|_| Config::default().normalize())
 }
 
 pub fn save_secure_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
@@ -328,6 +528,10 @@ fn default_true() -> bool { true }
 fn default_challenge_ttl() -> u64 { 90 }
 fn default_max_failures() -> u32 { 5 }
 fn default_lockout_sec() -> u64 { 900 }
+fn default_host_mode() -> String { "normal".to_string() }
+fn default_task_kind() -> String { "exec".to_string() }
+fn default_task_tier() -> String { "write".to_string() }
+fn default_task_timeout() -> u64 { 10_000 }
 fn default_tasks_str() -> String { default_tasks_path().to_string_lossy().into_owned() }
 fn default_state_str() -> String { default_state_path().to_string_lossy().into_owned() }
 fn default_audit_str() -> String { default_audit_path().to_string_lossy().into_owned() }

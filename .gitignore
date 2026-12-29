@@ -1,5 +1,7 @@
-# Rust build outputs
+# Build outputs
 /target
+/gui/build
+build/
 
 # Runtime secrets, credentials & live bridge state (never commit!)
 config.json

@@ -32,12 +32,16 @@ impl Handler for ModcHandler {
             "status" => Some(ActionPlan {
                 handler_name: "modc",
                 tier: CommandTier::Read,
+                capability: "modc:read",
+                target: None,
                 summary: "MODC system status".into(),
                 run: Box::new(move || Box::pin(run_status(client))),
             }),
             "apps" => Some(ActionPlan {
                 handler_name: "modc",
                 tier: CommandTier::Read,
+                capability: "modc:read",
+                target: None,
                 summary: "list MODC apps".into(),
                 run: Box::new(move || Box::pin(run_apps(client))),
             }),
@@ -48,15 +52,20 @@ impl Handler for ModcHandler {
                     return Some(ActionPlan {
                         handler_name: "modc",
                         tier: CommandTier::Read,
+                        capability: "modc:read",
+                        target: None,
                         summary: "app usage".into(),
                         run: Box::new(|| Box::pin(async { Ok("Usage: app start|stop|restart <appId>".into()) })),
                     });
                 }
                 let summary = format!("app {} {}", action, app_id);
                 let proc_name = format!("apps.{}", action);
+                let target_id = app_id.clone();
                 Some(ActionPlan {
                     handler_name: "modc",
                     tier: CommandTier::Write,
+                    capability: "modc:apps",
+                    target: Some(target_id),
                     summary,
                     run: Box::new(move || {
                         Box::pin(async move {
@@ -69,6 +78,8 @@ impl Handler for ModcHandler {
             "vms" | "machines" => Some(ActionPlan {
                 handler_name: "modc",
                 tier: CommandTier::Read,
+                capability: "modc:read",
+                target: None,
                 summary: "list MODC VMs".into(),
                 run: Box::new(move || Box::pin(run_machines(client))),
             }),
@@ -79,15 +90,20 @@ impl Handler for ModcHandler {
                     return Some(ActionPlan {
                         handler_name: "modc",
                         tier: CommandTier::Read,
+                        capability: "modc:read",
+                        target: None,
                         summary: "vm usage".into(),
                         run: Box::new(|| Box::pin(async { Ok("Usage: vm start|stop|restart <id>".into()) })),
                     });
                 }
                 let summary = format!("vm {} {}", action, vm_id);
                 let proc_name = format!("machines.{}", action);
+                let target_id = vm_id.clone();
                 Some(ActionPlan {
                     handler_name: "modc",
                     tier: CommandTier::Write,
+                    capability: "modc:vms",
+                    target: Some(target_id),
                     summary,
                     run: Box::new(move || {
                         Box::pin(async move {
@@ -100,12 +116,16 @@ impl Handler for ModcHandler {
             "storage" | "pool" | "pools" => Some(ActionPlan {
                 handler_name: "modc",
                 tier: CommandTier::Read,
+                capability: "modc:read",
+                target: None,
                 summary: "MODC storage pools".into(),
                 run: Box::new(move || Box::pin(run_storage(client))),
             }),
             "backups" => Some(ActionPlan {
                 handler_name: "modc",
                 tier: CommandTier::Read,
+                capability: "modc:read",
+                target: None,
                 summary: "MODC backup status".into(),
                 run: Box::new(move || Box::pin(run_backups(client))),
             }),
@@ -115,6 +135,8 @@ impl Handler for ModcHandler {
                     return Some(ActionPlan {
                         handler_name: "modc",
                         tier: CommandTier::Read,
+                        capability: "modc:read",
+                        target: None,
                         summary: "backup usage".into(),
                         run: Box::new(|| Box::pin(async { Ok("Usage: backups | backup run".into()) })),
                     });
@@ -122,6 +144,8 @@ impl Handler for ModcHandler {
                 Some(ActionPlan {
                     handler_name: "modc",
                     tier: CommandTier::Write,
+                    capability: "modc:backups",
+                    target: None,
                     summary: "trigger MODC backup".into(),
                     run: Box::new(move || {
                         Box::pin(async move {
@@ -134,6 +158,8 @@ impl Handler for ModcHandler {
             "swarm" => Some(ActionPlan {
                 handler_name: "modc",
                 tier: CommandTier::Read,
+                capability: "modc:read",
+                target: None,
                 summary: "list joined Omarchy computers".into(),
                 run: Box::new(move || Box::pin(run_swarm(client))),
             }),
@@ -143,6 +169,8 @@ impl Handler for ModcHandler {
                     return Some(ActionPlan {
                         handler_name: "modc",
                         tier: CommandTier::Read,
+                        capability: "modc:read",
+                        target: None,
                         summary: "list Omarchy themes".into(),
                         run: Box::new(move || Box::pin(run_themes_list(client))),
                     });
@@ -151,14 +179,19 @@ impl Handler for ModcHandler {
                     return Some(ActionPlan {
                         handler_name: "modc",
                         tier: CommandTier::Read,
+                        capability: "modc:read",
+                        target: None,
                         summary: "invalid theme slug".into(),
                         run: Box::new(|| Box::pin(async { Ok("ERR: invalid theme slug".into()) })),
                     });
                 }
                 let summary = format!("set Omarchy theme {}", slug);
+                let target_slug = slug.clone();
                 Some(ActionPlan {
                     handler_name: "modc",
                     tier: CommandTier::Write,
+                    capability: "modc:theme",
+                    target: Some(target_slug),
                     summary,
                     run: Box::new(move || {
                         Box::pin(async move {
@@ -175,6 +208,8 @@ impl Handler for ModcHandler {
                     return Some(ActionPlan {
                         handler_name: "modc",
                         tier: CommandTier::Read,
+                        capability: "modc:read",
+                        target: None,
                         summary: "approval usage".into(),
                         run: Box::new(move || Box::pin(async move { Ok(format!("Usage: {} <actionId>", v)) })),
                     });
@@ -182,9 +217,12 @@ impl Handler for ModcHandler {
                 let verb_owned = verb.to_string();
                 let proc_name = format!("assistant.{}", verb_owned);
                 let summary = format!("{} {}", proc_name, action_id);
+                let target_id = action_id.clone();
                 Some(ActionPlan {
                     handler_name: "modc",
                     tier: CommandTier::Write,
+                    capability: "modc:assistant",
+                    target: Some(target_id),
                     summary,
                     run: Box::new(move || {
                         Box::pin(async move {

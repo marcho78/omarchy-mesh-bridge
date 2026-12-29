@@ -1,0 +1,20 @@
+{
+  "title": "Mesh Bridge",
+  "tooltip.normal": "Mesh Bridge · Normal (%1)",
+  "tooltip.paused": "Mesh Bridge · Paused (%1)",
+  "tooltip.profile": "Mesh Bridge · Cap: %1 (%2)",
+  "status.active": "Daemon Active",
+  "status.stopped": "Daemon Stopped",
+  "radios": { "one": "%1 radio", "other": "%1 radios" },
+  "tasks": { "one": "%1 task", "other": "%1 tasks" },
+  "section.mode": "Host Mode",
+  "mode.normal": "Normal",
+  "mode.paused": "Paused",
+  "mode.cap": "Cap: %1",
+  "section.activity": "Recent LoRa Activity",
+  "activity.empty": "No LoRa commands recorded yet.",
+  "action.manager": "Open Manager",
+  "action.pair": "Pair Radio",
+  "action.startDaemon": "Start Daemon",
+  "action.restartDaemon": "Restart Daemon"
+}

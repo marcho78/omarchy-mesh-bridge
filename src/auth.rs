@@ -1,4 +1,4 @@
-use crate::config::{PeerEntry, PeerRole, SecurityConfig};
+use crate::config::{PeerEntry, PeerRole, ProfileConfig, SecurityConfig};
 use crate::handlers::CommandTier;
 use crate::radio::MeshMessage;
 use crate::totp::verify_totp_step;
@@ -20,7 +20,7 @@ pub struct AuthState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnvelopeCheck {
-    Allowed { label: String, role: PeerRole },
+    Allowed { label: String, role: PeerRole, profile: String },
     Drop(&'static str),
     Locked { remaining_sec: u64 },
 }
@@ -83,13 +83,26 @@ impl<T> AuthGate<T> {
             .cloned()
             .map(|p| (p.node_id, p))
             .collect();
-        // Drop any pending challenges belonging to peers that were just revoked
-        self.challenges.retain(|(peer_id, _), _| self.allowed_map.contains_key(peer_id));
+        // Drop any pending challenges belonging to peers that were just revoked or when paused
+        if cfg.host_mode.eq_ignore_ascii_case("paused") {
+            self.challenges.clear();
+        } else {
+            self.challenges
+                .retain(|(peer_id, _), _| self.allowed_map.contains_key(peer_id));
+        }
         self.cfg = cfg;
     }
 
     pub fn export_state(&self) -> AuthState {
         self.state.clone()
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.cfg.host_mode.eq_ignore_ascii_case("paused")
+    }
+
+    pub fn host_mode(&self) -> &str {
+        &self.cfg.host_mode
     }
 
     pub fn check_envelope(&self, msg: &MeshMessage, now_ms: u64) -> EnvelopeCheck {
@@ -114,6 +127,7 @@ impl<T> AuthGate<T> {
         EnvelopeCheck::Allowed {
             label: peer.label.clone(),
             role: peer.role,
+            profile: peer.effective_profile_id().to_string(),
         }
     }
 
@@ -126,11 +140,48 @@ impl<T> AuthGate<T> {
         &self.cfg.totp_secret
     }
 
-    fn role_for_peer(&self, peer_id: u32) -> PeerRole {
-        self.allowed_map
-            .get(&peer_id)
-            .map(|p| p.role)
-            .unwrap_or(PeerRole::Readonly)
+    fn profile_for_peer(&self, peer_id: u32) -> Option<&ProfileConfig> {
+        let peer = self.allowed_map.get(&peer_id)?;
+        let id = peer.effective_profile_id();
+        self.cfg.profiles.get(id)
+    }
+
+    /// Enforce host mode + per-device profile intersection (fail-closed if any profile is missing).
+    pub fn check_policy(
+        &self,
+        peer_id: u32,
+        tier: CommandTier,
+        capability: &str,
+        target: Option<&str>,
+    ) -> Result<(), &'static str> {
+        if self.is_paused() {
+            return Err("bridge_paused");
+        }
+        let Some(peer) = self.allowed_map.get(&peer_id) else {
+            return Err("peer_not_allowlisted");
+        };
+        // Backward-compatible reason code when a legacy readonly peer without an explicit profile attempts a write.
+        if tier == CommandTier::Write && peer.role == PeerRole::Readonly && peer.profile.trim().is_empty() {
+            return Err("forbidden_readonly_peer");
+        }
+
+        let Some(device_profile) = self.profile_for_peer(peer_id) else {
+            return Err("profile_not_found");
+        };
+        if !device_profile.allows(capability, target) {
+            return Err("forbidden_by_profile");
+        }
+
+        // If host_mode is "profile:<id>", intersect with the active host ceiling profile.
+        if let Some(ceiling_id) = self.cfg.host_mode.strip_prefix("profile:") {
+            let Some(ceiling_profile) = self.cfg.profiles.get(ceiling_id) else {
+                return Err("host_profile_not_found");
+            };
+            if !ceiling_profile.allows(capability, target) {
+                return Err("blocked_by_host_mode");
+            }
+        }
+        Ok(())
     }
 
     fn record_failure(&mut self, peer_id: u32, now_ms: u64) -> bool {
@@ -177,11 +228,13 @@ impl<T> AuthGate<T> {
         &mut self,
         peer_id: u32,
         tier: CommandTier,
+        capability: &str,
+        target: Option<&str>,
         totp_token: Option<&str>,
         now_ms: u64,
     ) -> AuthDecision {
-        if tier == CommandTier::Write && self.role_for_peer(peer_id) == PeerRole::Readonly {
-            return AuthDecision::Denied("forbidden_readonly_peer");
+        if let Err(reason) = self.check_policy(peer_id, tier, capability, target) {
+            return AuthDecision::Denied(reason);
         }
         if tier == CommandTier::Read && !self.cfg.require_totp_for_reads {
             return AuthDecision::Granted { method: "allowlisted_dm" };
@@ -220,6 +273,9 @@ impl<T> AuthGate<T> {
         now_ms: u64,
     ) -> ChallengeOutcome<T> {
         self.prune_challenges(now_ms);
+        if self.is_paused() && !cancel {
+            return ChallengeOutcome::Denied("bridge_paused");
+        }
         let key = (peer_id, nonce.to_string());
         if !self.challenges.contains_key(&key) {
             return ChallengeOutcome::Denied("challenge_not_found_or_expired");
@@ -242,25 +298,24 @@ impl<T> AuthGate<T> {
                     };
                 }
                 AuthDecision::Denied(r) => return ChallengeOutcome::Denied(r),
-                AuthDecision::NeedsChallenge => return ChallengeOutcome::Denied("invalid_challenge_credential"),
+                AuthDecision::NeedsChallenge => return ChallengeOutcome::Denied("invalid_totp"),
             }
         }
 
-        if ct_eq_nonempty(credential, &self.cfg.pin) {
-            let entry = self.challenges.remove(&key).unwrap();
-            self.clear_failures(peer_id);
-            return ChallengeOutcome::Approved {
-                method: "challenge+pin",
-                payload: entry.payload,
-            };
+        if !self.cfg.pin.is_empty() {
+            if ct_eq_nonempty(credential, &self.cfg.pin) {
+                self.clear_failures(peer_id);
+                let entry = self.challenges.remove(&key).unwrap();
+                return ChallengeOutcome::Approved {
+                    method: "challenge+pin",
+                    payload: entry.payload,
+                };
+            }
+            let locked = self.record_failure(peer_id, now_ms);
+            return ChallengeOutcome::Denied(if locked { "locked_out" } else { "invalid_pin" });
         }
 
-        let locked = self.record_failure(peer_id, now_ms);
-        ChallengeOutcome::Denied(if locked {
-            "locked_out"
-        } else {
-            "invalid_challenge_credential"
-        })
+        ChallengeOutcome::Denied("invalid_challenge_credential")
     }
 
     fn prune_challenges(&mut self, now_ms: u64) {
@@ -276,9 +331,10 @@ mod tests {
     const PEER_A: u32 = 0x20edcf8f;
     const PEER_B: u32 = 0x14dc7ecb;
 
-    fn sample_msg(peer: u32, is_channel: bool) -> MeshMessage {
+    fn sample_msg(peer_node_id: u32, is_channel: bool) -> MeshMessage {
         MeshMessage {
-            peer_node_id: peer,
+            seq_id: 1,
+            peer_node_id,
             is_channel,
             outgoing: false,
             protocol: 1,
@@ -297,6 +353,7 @@ mod tests {
             node_id_hex: "!20edcf8f".into(),
             label: "T-Deck".into(),
             role: PeerRole::Owner,
+            profile: "home-admin".into(),
             totp_secret: (*secret).clone(),
             require_pki: false,
             paired_at: None,
@@ -310,25 +367,91 @@ mod tests {
         assert_eq!(gate.check_envelope(&sample_msg(PEER_B, false), clock), EnvelopeCheck::Drop("peer_not_allowlisted"));
 
         let (c1, _) = totp_code(&secret, clock, 0).unwrap();
-        assert_eq!(gate.authorize_action(PEER_A, CommandTier::Read, Some(&c1), clock), AuthDecision::Granted { method: "totp" });
+        assert_eq!(
+            gate.authorize_action(PEER_A, CommandTier::Read, "modc:read", None, Some(&c1), clock),
+            AuthDecision::Granted { method: "totp" }
+        );
 
         // Exact replay 2s later rejected
         clock += 2_000;
-        assert_eq!(gate.authorize_action(PEER_A, CommandTier::Read, Some(&c1), clock), AuthDecision::Denied("totp_replay_rejected"));
+        assert_eq!(
+            gate.authorize_action(PEER_A, CommandTier::Read, "modc:read", None, Some(&c1), clock),
+            AuthDecision::Denied("totp_replay_rejected")
+        );
 
         // 2-step challenge fallback
-        assert_eq!(gate.authorize_action(PEER_A, CommandTier::Write, None, clock), AuthDecision::NeedsChallenge);
+        assert_eq!(
+            gate.authorize_action(PEER_A, CommandTier::Write, "modc:apps", Some("jellyfin"), None, clock),
+            AuthDecision::NeedsChallenge
+        );
         let (nonce, _) = gate.create_challenge(PEER_A, "restart jellyfin", clock);
         assert!(matches!(gate.resolve_challenge(PEER_A, &nonce, "7741", false, clock), ChallengeOutcome::Approved { .. }));
         assert!(matches!(gate.resolve_challenge(PEER_A, &nonce, "7741", false, clock), ChallengeOutcome::Denied(_)));
 
         // 3 bad TOTPs lock the peer out
-        assert_eq!(gate.authorize_action(PEER_A, CommandTier::Read, Some("000000"), clock), AuthDecision::Denied("invalid_totp"));
-        assert_eq!(gate.authorize_action(PEER_A, CommandTier::Read, Some("000000"), clock), AuthDecision::Denied("invalid_totp"));
-        assert_eq!(gate.authorize_action(PEER_A, CommandTier::Read, Some("000000"), clock), AuthDecision::Denied("locked_out"));
+        assert_eq!(gate.authorize_action(PEER_A, CommandTier::Read, "modc:read", None, Some("000000"), clock), AuthDecision::Denied("invalid_totp"));
+        assert_eq!(gate.authorize_action(PEER_A, CommandTier::Read, "modc:read", None, Some("000000"), clock), AuthDecision::Denied("invalid_totp"));
+        assert_eq!(gate.authorize_action(PEER_A, CommandTier::Read, "modc:read", None, Some("000000"), clock), AuthDecision::Denied("locked_out"));
         assert!(matches!(gate.check_envelope(&sample_msg(PEER_A, false), clock), EnvelopeCheck::Locked { .. }));
 
         clock += 601_000;
         assert!(matches!(gate.check_envelope(&sample_msg(PEER_A, false), clock), EnvelopeCheck::Allowed { .. }));
+    }
+
+    #[test]
+    fn enforces_profile_scopes_and_host_mode_ceiling_and_pause() {
+        let mut clock: u64 = 1_700_000_010_000;
+        let secret = generate_totp_secret();
+        let mut cfg = SecurityConfig::default();
+        cfg.allowed_peers = vec![PeerEntry {
+            node_id: PEER_A,
+            node_id_hex: "!20edcf8f".into(),
+            label: "Go-Bag".into(),
+            role: PeerRole::Owner,
+            profile: "travel-gobag".into(),
+            totp_secret: (*secret).clone(),
+            require_pki: false,
+            paired_at: None,
+        }];
+        let mut gate: AuthGate<()> = AuthGate::new(cfg.clone(), AuthState::default());
+
+        let (c1, _) = totp_code(&secret, clock, 0).unwrap();
+        // travel-gobag allows uptime task, denies modc:apps & unlisted tasks
+        assert_eq!(
+            gate.authorize_action(PEER_A, CommandTier::Write, "modc:apps", Some("jellyfin"), Some(&c1), clock),
+            AuthDecision::Denied("forbidden_by_profile")
+        );
+        assert_eq!(
+            gate.authorize_action(PEER_A, CommandTier::Write, "tasks:run", Some("evil-task"), Some(&c1), clock),
+            AuthDecision::Denied("forbidden_by_profile")
+        );
+        assert_eq!(
+            gate.authorize_action(PEER_A, CommandTier::Read, "tasks:run", Some("uptime"), Some(&c1), clock),
+            AuthDecision::Granted { method: "totp" }
+        );
+
+        // Host mode ceiling to "observer" blocks omarchy:lock even though travel-gobag allows it
+        clock += 31_000;
+        let (c2, _) = totp_code(&secret, clock, 0).unwrap();
+        cfg.host_mode = "profile:observer".into();
+        gate.update_config(cfg.clone());
+        assert_eq!(
+            gate.authorize_action(PEER_A, CommandTier::Write, "omarchy:lock", None, Some(&c2), clock),
+            AuthDecision::Denied("blocked_by_host_mode")
+        );
+        assert_eq!(
+            gate.authorize_action(PEER_A, CommandTier::Read, "modc:read", None, Some(&c2), clock),
+            AuthDecision::Granted { method: "totp" }
+        );
+
+        // Paused host mode blocks everything
+        clock += 31_000;
+        let (c3, _) = totp_code(&secret, clock, 0).unwrap();
+        cfg.host_mode = "paused".into();
+        gate.update_config(cfg);
+        assert_eq!(
+            gate.authorize_action(PEER_A, CommandTier::Read, "modc:read", None, Some(&c3), clock),
+            AuthDecision::Denied("bridge_paused")
+        );
     }
 }

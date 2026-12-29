@@ -4,6 +4,7 @@ use crate::totp::{build_totp_uri, generate_totp_secret};
 use anyhow::{bail, Result};
 use chrono::Utc;
 use rand::{rngs::OsRng, RngCore};
+use serde::Serialize;
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
@@ -29,7 +30,8 @@ pub fn normalize_pairing_code(raw: &str) -> String {
         .collect()
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PairingCandidate {
     pub node_id: u32,
     pub node_id_hex: String,
@@ -152,6 +154,7 @@ pub fn commit_paired_peer(
     candidate: &PairingCandidate,
     label: Option<&str>,
     role: PeerRole,
+    profile: Option<&str>,
     require_pki: bool,
 ) -> CommittedPair {
     let chosen_label = label
@@ -161,12 +164,19 @@ pub fn commit_paired_peer(
         .unwrap_or(&candidate.node_id_hex)
         .to_string();
 
+    let chosen_profile = profile
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_default();
+
     let totp_secret = generate_totp_secret();
     let entry = PeerEntry {
         node_id: candidate.node_id,
         node_id_hex: candidate.node_id_hex.clone(),
         label: chosen_label.clone(),
         role,
+        profile: chosen_profile,
         totp_secret: (*totp_secret).clone(),
         require_pki,
         paired_at: Some(Utc::now().to_rfc3339()),

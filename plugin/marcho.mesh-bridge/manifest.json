@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "marcho.mesh-bridge",
+  "name": "Mesh Bridge",
+  "version": "0.1.0",
+  "author": "marcho",
+  "license": "GPL-3.0-only",
+  "description": "Control Off-Grid LoRa mesh bridge host mode, view recent activity, and open the Mesh Bridge manager.",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Mesh Bridge",
+    "description": "Off-Grid LoRa bridge status, 1-click host mode / pause switcher, and quick manager launch.",
+    "category": "Network",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

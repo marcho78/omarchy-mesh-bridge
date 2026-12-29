@@ -148,10 +148,12 @@ impl BridgeDaemon {
             return Some(ActionPlan {
                 handler_name: "core",
                 tier: CommandTier::Read,
+                capability: "core:help",
+                target: None,
                 summary: "help".into(),
                 run: Box::new(|| {
                     Box::pin(async {
-                        Ok("Cmds (<totp> <cmd>): status, apps, app restart <id>, vms, vm start <id>, storage, backups, swarm, omarchy session|lock|notify|run <task>".into())
+                        Ok("Cmds (<totp> <cmd>): status, apps, app restart <id>, vms, vm start <id>, storage, backups, swarm, tasks, run <task>, omarchy session|lock|notify".into())
                     })
                 }),
             });
@@ -210,7 +212,17 @@ impl BridgeDaemon {
                 self.persist_state();
                 match res {
                     ChallengeOutcome::Approved { method, payload } => {
-                        self.execute_action(peer_id, payload, method).await?;
+                        if let Err(reason) = self.auth.check_policy(
+                            peer_id,
+                            payload.tier,
+                            payload.capability,
+                            payload.target.as_deref(),
+                        ) {
+                            self.audit(json!({ "outcome": "deny", "reason": reason, "peer": format_node_id_hex(peer_id), "kind": "confirm_policy" }));
+                            self.send_reply(peer_id, &format!("DENIED: {}", reason)).await?;
+                        } else {
+                            self.execute_action(peer_id, payload, method).await?;
+                        }
                     }
                     ChallengeOutcome::Denied(reason) => {
                         self.audit(json!({ "outcome": "deny", "reason": reason, "peer": format_node_id_hex(peer_id), "kind": "confirm" }));
@@ -243,9 +255,14 @@ impl BridgeDaemon {
                     return Ok(());
                 };
 
-                let decision = self
-                    .auth
-                    .authorize_action(peer_id, action.tier, totp.as_deref(), now_ms);
+                let decision = self.auth.authorize_action(
+                    peer_id,
+                    action.tier,
+                    action.capability,
+                    action.target.as_deref(),
+                    totp.as_deref(),
+                    now_ms,
+                );
                 self.persist_state();
 
                 match decision {

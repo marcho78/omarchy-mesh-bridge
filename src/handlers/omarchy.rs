@@ -1,52 +1,12 @@
-use crate::config::{expand_home, OmarchyConfig};
+use crate::apps::{discover_hyprland_signature, is_safe_desktop_id};
+use crate::config::{expand_home, is_safe_task_name, load_tasks_file, OmarchyConfig};
 use crate::formatter::fmt_uptime;
 use crate::handlers::{ActionPlan, CommandTier, Handler};
 use anyhow::{bail, Result};
-use serde::Deserialize;
-use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::time::Duration;
 use tokio::process::Command;
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TasksFile {
-    #[serde(default)]
-    tasks: HashMap<String, TaskDef>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TaskDef {
-    #[serde(default)]
-    tier: Option<String>,
-    exec: Vec<String>,
-    #[serde(default = "default_timeout")]
-    timeout_ms: u64,
-}
-
-fn default_timeout() -> u64 {
-    10_000
-}
-
-fn is_safe_task_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 48
-        && name.as_bytes()[0].is_ascii_alphanumeric()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
-}
-
-fn load_tasks(path: &PathBuf) -> HashMap<String, TaskDef> {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return HashMap::new();
-    };
-    serde_json::from_str::<TasksFile>(&raw)
-        .map(|f| f.tasks)
-        .unwrap_or_default()
-}
 
 fn read_hostname() -> String {
     fs::read_to_string("/etc/hostname")
@@ -97,6 +57,25 @@ async fn run_exec_no_shell(argv: Vec<String>, timeout_ms: u64) -> Result<String>
     Ok(text)
 }
 
+/// Launch a validated XDG desktop application onto the active Hyprland/Wayland session with zero shell interpolation.
+async fn launch_desktop_app(desktop_id: String) -> Result<String> {
+    if !is_safe_desktop_id(&desktop_id) {
+        bail!("invalid desktop application ID");
+    }
+    if let Some(sig) = discover_hyprland_signature() {
+        let mut cmd = Command::new("hyprctl");
+        cmd.env("HYPRLAND_INSTANCE_SIGNATURE", &sig);
+        cmd.args(["dispatch", "exec", &format!("gtk-launch {}", desktop_id)]);
+        if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(5), cmd.output()).await {
+            if out.status.success() {
+                return Ok(format!("launched {} on Hyprland", desktop_id));
+            }
+        }
+    }
+    run_exec_no_shell(vec!["gtk-launch".into(), desktop_id.clone()], 8_000).await?;
+    Ok(format!("launched {}", desktop_id))
+}
+
 pub struct OmarchyHandler {
     cfg: OmarchyConfig,
     tasks_path: PathBuf,
@@ -107,6 +86,93 @@ impl OmarchyHandler {
         let tasks_path = expand_home(&cfg.tasks_file);
         Self { cfg, tasks_path }
     }
+
+    fn resolve_run_task(&self, raw_name: &str) -> ActionPlan {
+        let name = raw_name.trim().to_ascii_lowercase();
+        if !is_safe_task_name(&name) {
+            return ActionPlan {
+                handler_name: "omarchy",
+                tier: CommandTier::Read,
+                capability: "tasks:list",
+                target: None,
+                summary: "invalid task name".into(),
+                run: Box::new(|| Box::pin(async { Ok("ERR: invalid task name".into()) })),
+            };
+        }
+        let tasks = load_tasks_file(&self.tasks_path).tasks;
+        let Some(def) = tasks.get(&name).cloned() else {
+            return ActionPlan {
+                handler_name: "omarchy",
+                tier: CommandTier::Read,
+                capability: "tasks:list",
+                target: None,
+                summary: "unknown task".into(),
+                run: Box::new(move || Box::pin(async move { Ok(format!("ERR: unknown task '{}'", name)) })),
+            };
+        };
+
+        let tier = if def.tier.eq_ignore_ascii_case("read") {
+            CommandTier::Read
+        } else {
+            CommandTier::Write
+        };
+        let summary = format!("run {}", name);
+        let target_name = name.clone();
+
+        if def.kind.eq_ignore_ascii_case("desktop-app") {
+            let desktop_id = def.desktop_id.unwrap_or_default();
+            if !is_safe_desktop_id(&desktop_id) {
+                return ActionPlan {
+                    handler_name: "omarchy",
+                    tier: CommandTier::Read,
+                    capability: "tasks:list",
+                    target: None,
+                    summary: "invalid desktop app id".into(),
+                    run: Box::new(move || {
+                        Box::pin(async move { Ok(format!("ERR: task '{}' has invalid desktopId", name)) })
+                    }),
+                };
+            }
+            return ActionPlan {
+                handler_name: "omarchy",
+                tier,
+                capability: "tasks:run",
+                target: Some(target_name),
+                summary,
+                run: Box::new(move || {
+                    Box::pin(async move {
+                        let out = launch_desktop_app(desktop_id).await?;
+                        Ok(format!("OK({}): {}", name, out))
+                    })
+                }),
+            };
+        }
+
+        if def.exec.is_empty() {
+            return ActionPlan {
+                handler_name: "omarchy",
+                tier: CommandTier::Read,
+                capability: "tasks:list",
+                target: None,
+                summary: "invalid task exec".into(),
+                run: Box::new(move || Box::pin(async move { Ok(format!("ERR: task '{}' has empty exec", name)) })),
+            };
+        }
+
+        ActionPlan {
+            handler_name: "omarchy",
+            tier,
+            capability: "tasks:run",
+            target: Some(target_name),
+            summary,
+            run: Box::new(move || {
+                Box::pin(async move {
+                    let out = run_exec_no_shell(def.exec, def.timeout_ms).await?;
+                    Ok(format!("OK({}): {}", name, out))
+                })
+            }),
+        }
+    }
 }
 
 impl Handler for OmarchyHandler {
@@ -115,14 +181,42 @@ impl Handler for OmarchyHandler {
     }
 
     fn resolve(&self, verb: &str, args: &[String]) -> Option<ActionPlan> {
+        // Convenient LoRa shorthand: "<totp> run <taskName>" or "<totp> tasks"
+        if verb == "run" {
+            let name = args.first().map(String::as_str).unwrap_or("");
+            return Some(self.resolve_run_task(name));
+        }
+        if verb == "tasks" {
+            let path = self.tasks_path.clone();
+            return Some(ActionPlan {
+                handler_name: "omarchy",
+                tier: CommandTier::Read,
+                capability: "tasks:list",
+                target: None,
+                summary: "list allowlisted tasks".into(),
+                run: Box::new(move || {
+                    Box::pin(async move {
+                        let names: Vec<String> = load_tasks_file(&path).tasks.into_keys().collect();
+                        if names.is_empty() {
+                            Ok("Tasks: none registered in tasks.json".into())
+                        } else {
+                            Ok(format!("Tasks: {}", names.join(", ")))
+                        }
+                    })
+                }),
+            });
+        }
         if verb != "omarchy" {
             return None;
         }
+
         let sub = args.first().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
         match sub.as_str() {
             "" | "session" | "status" => Some(ActionPlan {
                 handler_name: "omarchy",
                 tier: CommandTier::Read,
+                capability: "omarchy:read",
+                target: None,
                 summary: "Omarchy host session status".into(),
                 run: Box::new(|| {
                     Box::pin(async {
@@ -136,6 +230,8 @@ impl Handler for OmarchyHandler {
                     return Some(ActionPlan {
                         handler_name: "omarchy",
                         tier: CommandTier::Read,
+                        capability: "omarchy:read",
+                        target: None,
                         summary: "lock disabled".into(),
                         run: Box::new(|| Box::pin(async { Ok("ERR: omarchy lock disabled in config".into()) })),
                     });
@@ -143,6 +239,8 @@ impl Handler for OmarchyHandler {
                 Some(ActionPlan {
                     handler_name: "omarchy",
                     tier: CommandTier::Write,
+                    capability: "omarchy:lock",
+                    target: None,
                     summary: "lock Omarchy session".into(),
                     run: Box::new(|| {
                         Box::pin(async {
@@ -157,6 +255,8 @@ impl Handler for OmarchyHandler {
                     return Some(ActionPlan {
                         handler_name: "omarchy",
                         tier: CommandTier::Read,
+                        capability: "omarchy:read",
+                        target: None,
                         summary: "notify disabled".into(),
                         run: Box::new(|| Box::pin(async { Ok("ERR: omarchy notify disabled in config".into()) })),
                     });
@@ -166,6 +266,8 @@ impl Handler for OmarchyHandler {
                     return Some(ActionPlan {
                         handler_name: "omarchy",
                         tier: CommandTier::Read,
+                        capability: "omarchy:read",
+                        target: None,
                         summary: "notify usage".into(),
                         run: Box::new(|| Box::pin(async { Ok("Usage: omarchy notify <message>".into()) })),
                     });
@@ -174,6 +276,8 @@ impl Handler for OmarchyHandler {
                 Some(ActionPlan {
                     handler_name: "omarchy",
                     tier: CommandTier::Write,
+                    capability: "omarchy:notify",
+                    target: None,
                     summary: "send Omarchy desktop notification".into(),
                     run: Box::new(move || {
                         Box::pin(async move {
@@ -198,11 +302,12 @@ impl Handler for OmarchyHandler {
                 Some(ActionPlan {
                     handler_name: "omarchy",
                     tier: CommandTier::Read,
+                    capability: "tasks:list",
+                    target: None,
                     summary: "list allowlisted Omarchy tasks".into(),
                     run: Box::new(move || {
                         Box::pin(async move {
-                            let mut names: Vec<String> = load_tasks(&path).into_keys().collect();
-                            names.sort();
+                            let names: Vec<String> = load_tasks_file(&path).tasks.into_keys().collect();
                             if names.is_empty() {
                                 Ok("Tasks: none registered in tasks.json".into())
                             } else {
@@ -213,53 +318,14 @@ impl Handler for OmarchyHandler {
                 })
             }
             "run" => {
-                let name = args.get(1).map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
-                if !is_safe_task_name(&name) {
-                    return Some(ActionPlan {
-                        handler_name: "omarchy",
-                        tier: CommandTier::Read,
-                        summary: "invalid task name".into(),
-                        run: Box::new(|| Box::pin(async { Ok("ERR: invalid task name".into()) })),
-                    });
-                }
-                let tasks = load_tasks(&self.tasks_path);
-                let Some(def) = tasks.get(&name).cloned() else {
-                    return Some(ActionPlan {
-                        handler_name: "omarchy",
-                        tier: CommandTier::Read,
-                        summary: "unknown task".into(),
-                        run: Box::new(move || Box::pin(async move { Ok(format!("ERR: unknown task '{}'", name)) })),
-                    });
-                };
-                if def.exec.is_empty() {
-                    return Some(ActionPlan {
-                        handler_name: "omarchy",
-                        tier: CommandTier::Read,
-                        summary: "invalid task exec".into(),
-                        run: Box::new(move || Box::pin(async move { Ok(format!("ERR: task '{}' has empty exec", name)) })),
-                    });
-                }
-                let tier = if def.tier.as_deref() == Some("read") {
-                    CommandTier::Read
-                } else {
-                    CommandTier::Write
-                };
-                let summary = format!("omarchy run {}", name);
-                Some(ActionPlan {
-                    handler_name: "omarchy",
-                    tier,
-                    summary,
-                    run: Box::new(move || {
-                        Box::pin(async move {
-                            let out = run_exec_no_shell(def.exec, def.timeout_ms).await?;
-                            Ok(format!("OK({}): {}", name, out))
-                        })
-                    }),
-                })
+                let name = args.get(1).map(String::as_str).unwrap_or("");
+                Some(self.resolve_run_task(name))
             }
             _ => Some(ActionPlan {
                 handler_name: "omarchy",
                 tier: CommandTier::Read,
+                capability: "omarchy:read",
+                target: None,
                 summary: "omarchy usage".into(),
                 run: Box::new(|| {
                     Box::pin(async { Ok("Usage: omarchy session|lock|notify <msg>|tasks|run <task>".into()) })

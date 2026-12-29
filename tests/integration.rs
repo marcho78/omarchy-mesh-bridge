@@ -180,6 +180,7 @@ async fn end_to_end_pairing_hot_reload_totp_replay_modc_and_omarchy() {
         &PairingCandidate { node_id: PEER_A, node_id_hex: "!20edcf8f".into(), sender: "T-Deck".into(), protocol: 1, pki: true, rssi: -60.0, snr: 10.0, hops: 0 },
         Some("T-Deck"),
         PeerRole::Owner,
+        Some("home-admin"),
         false,
     );
     let pair_b = commit_paired_peer(
@@ -187,6 +188,7 @@ async fn end_to_end_pairing_hot_reload_totp_replay_modc_and_omarchy() {
         &PairingCandidate { node_id: PEER_B, node_id_hex: "!14dc7ecb".into(), sender: "Family".into(), protocol: 1, pki: true, rssi: -65.0, snr: 9.0, hops: 0 },
         Some("Family"),
         PeerRole::Readonly,
+        None,
         false,
     );
     save_secure_json(&cfg_path, &cfg).unwrap();
@@ -243,6 +245,30 @@ async fn end_to_end_pairing_hot_reload_totp_replay_modc_and_omarchy() {
     daemon.poll_once(clock).await.unwrap();
     assert!(replies.lock().unwrap().last().unwrap()["text"].as_str().unwrap().contains("ERR: unknown task"));
 
+    // 4b. Host Mode ceiling ("profile:observer") blocks write even for home-admin PEER_A, then "paused" blocks reads too
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    cfg.security.host_mode = "profile:observer".into();
+    save_secure_json(&cfg_path, &cfg).unwrap();
+    clock += 31_000;
+    let (code_a3b, _) = totp_code(&pair_a.totp_secret, clock, 0).unwrap();
+    inbox.lock().unwrap().push(MeshMessage { seq_id: 12, is_channel: false, peer_node_id: PEER_A, text: format!("{} app restart jellyfin", code_a3b), ..Default::default() });
+    daemon.poll_once(clock).await.unwrap();
+    assert!(replies.lock().unwrap().last().unwrap()["text"].as_str().unwrap().contains("DENIED: blocked_by_host_mode"));
+
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    cfg.security.host_mode = "paused".into();
+    save_secure_json(&cfg_path, &cfg).unwrap();
+    clock += 31_000;
+    let (code_a3c, _) = totp_code(&pair_a.totp_secret, clock, 0).unwrap();
+    inbox.lock().unwrap().push(MeshMessage { seq_id: 13, is_channel: false, peer_node_id: PEER_A, text: format!("{} status", code_a3c), ..Default::default() });
+    daemon.poll_once(clock).await.unwrap();
+    assert!(replies.lock().unwrap().last().unwrap()["text"].as_str().unwrap().contains("DENIED: bridge_paused"));
+
+    // Restore normal mode before testing revocation
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    cfg.security.host_mode = "normal".into();
+    save_secure_json(&cfg_path, &cfg).unwrap();
+
     // 5. Revoke PEER_A on disk -> next poll hot-reloads & drops PEER_A silently!
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     revoke_paired_peer(&mut cfg, "!20edcf8f").unwrap();
@@ -250,7 +276,7 @@ async fn end_to_end_pairing_hot_reload_totp_replay_modc_and_omarchy() {
     let count_before = replies.lock().unwrap().len();
     clock += 31_000;
     let (code_a4, _) = totp_code(&pair_a.totp_secret, clock, 0).unwrap();
-    inbox.lock().unwrap().push(MeshMessage { seq_id: 12, is_channel: false, peer_node_id: PEER_A, text: format!("{} status", code_a4), ..Default::default() });
+    inbox.lock().unwrap().push(MeshMessage { seq_id: 14, is_channel: false, peer_node_id: PEER_A, text: format!("{} status", code_a4), ..Default::default() });
     daemon.poll_once(clock).await.unwrap();
     assert_eq!(replies.lock().unwrap().len(), count_before);
 
