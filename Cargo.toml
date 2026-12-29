@@ -1,0 +1,28 @@
+[package]
+name = "omarchy-mesh-bridge"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+description = "Zero-trust standalone LoRa mesh bridge connecting an Off-Grid OS home radio to My Own Data Center (MODC) and Omarchy."
+
+[dependencies]
+anyhow = "1.0"
+async-trait = "0.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+clap = { version = "4.5", features = ["derive"] }
+hmac = "0.12"
+qrcode = { version = "0.14", default-features = false }
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha1 = "0.10"
+subtle = "2.6"
+tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "time", "signal", "process", "net", "io-util"] }
+zeroize = { version = "1.8", features = ["derive"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

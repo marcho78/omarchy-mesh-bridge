@@ -1,3 +1,6 @@
+# Rust build outputs
+/target
+
 # Runtime secrets, credentials & live bridge state (never commit!)
 config.json
 tasks.json
@@ -16,8 +19,7 @@ logs/
 tmp/
 .tmp/
 
-# Node & editor artifacts
-node_modules/
+# Editor artifacts
 .DS_Store
 Thumbs.db
 *.swp

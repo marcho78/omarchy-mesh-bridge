@@ -13,10 +13,14 @@
     "allowedPeers": [
       {
         "nodeId": 552456079,
-        "label": "My T-Deck Plus"
+        "nodeIdHex": "!20edcf8f",
+        "label": "My T-Deck Plus",
+        "role": "owner",
+        "totpSecret": "GENERATED_LOCALLY_BY_PAIR_COMMAND",
+        "requirePki": false
       }
     ],
-    "totpSecret": "REPLACE_WITH_BASE32_SECRET_FROM_INIT",
+    "totpSecret": "",
     "pin": "",
     "requireTotpForReads": true,
     "challengeTtlSec": 90,
