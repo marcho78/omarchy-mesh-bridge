@@ -395,7 +395,7 @@ impl Default for OmarchyConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Config {
     #[serde(default)]
@@ -412,6 +412,19 @@ pub struct Config {
     pub audit_log_file: String,
 }
 
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            radio: RadioConfig::default(),
+            security: SecurityConfig::default(),
+            modc: ModcConfig::default(),
+            omarchy: OmarchyConfig::default(),
+            state_file: default_state_str(),
+            audit_log_file: default_audit_str(),
+        }
+    }
+}
+
 impl Config {
     pub fn normalize(mut self) -> Self {
         self.radio.base_url = self.radio.base_url.trim_end_matches('/').to_string();
@@ -426,6 +439,15 @@ impl Config {
         }
         if self.security.profiles.is_empty() {
             self.security.profiles = default_profiles();
+        }
+        if self.omarchy.tasks_file.trim().is_empty() {
+            self.omarchy.tasks_file = default_tasks_str();
+        }
+        if self.state_file.trim().is_empty() {
+            self.state_file = default_state_str();
+        }
+        if self.audit_log_file.trim().is_empty() {
+            self.audit_log_file = default_audit_str();
         }
         self.modc.base_url = self.modc.base_url.trim_end_matches('/').to_string();
         for p in &mut self.security.allowed_peers {
@@ -535,3 +557,25 @@ fn default_task_timeout() -> u64 { 10_000 }
 fn default_tasks_str() -> String { default_tasks_path().to_string_lossy().into_owned() }
 fn default_state_str() -> String { default_state_path().to_string_lossy().into_owned() }
 fn default_audit_str() -> String { default_audit_path().to_string_lossy().into_owned() }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_and_normalize_populate_state_and_audit_paths() {
+        let cfg = Config::default().normalize();
+        assert!(!cfg.state_file.is_empty());
+        assert!(!cfg.audit_log_file.is_empty());
+        assert!(!cfg.omarchy.tasks_file.is_empty());
+
+        let mut blank = cfg.clone();
+        blank.state_file.clear();
+        blank.audit_log_file.clear();
+        blank.omarchy.tasks_file.clear();
+        let healed = blank.normalize();
+        assert!(!healed.state_file.is_empty());
+        assert!(!healed.audit_log_file.is_empty());
+        assert!(!healed.omarchy.tasks_file.is_empty());
+    }
+}
