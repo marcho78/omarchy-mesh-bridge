@@ -5,6 +5,7 @@ use crate::handlers::{ActionPlan, CommandTier, Handler};
 use anyhow::{bail, Result};
 use std::fs;
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tokio::process::Command;
@@ -95,22 +96,54 @@ async fn run_omarchy_status() -> Result<String> {
     Ok(parts.join(" · "))
 }
 
-/// Launch a validated XDG desktop application onto the active Hyprland/Wayland session with zero shell interpolation.
+/// Launch a validated XDG desktop application detached onto the active Omarchy/Wayland session
+/// with zero shell interpolation and without blocking on GUI child stdio pipes.
 async fn launch_desktop_app(desktop_id: String) -> Result<String> {
     if !is_safe_desktop_id(&desktop_id) {
         bail!("invalid desktop application ID");
     }
-    if let Some(sig) = discover_hyprland_signature() {
-        let mut cmd = Command::new("hyprctl");
-        cmd.env("HYPRLAND_INSTANCE_SIGNATURE", &sig);
-        cmd.args(["dispatch", "exec", &format!("gtk-launch {}", desktop_id)]);
-        if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(5), cmd.output()).await {
-            if out.status.success() {
-                return Ok(format!("launched {} on Hyprland", desktop_id));
+    let desktop_entry = if desktop_id.ends_with(".desktop") {
+        desktop_id.clone()
+    } else {
+        format!("{}.desktop", desktop_id)
+    };
+
+    // 1. Preferred on Omarchy/UWSM: launch as an independent systemd user service in app.slice
+    //    (exits immediately with real status code; never blocks on GUI stdout or traps app in bridge cgroup).
+    let mut uwsm = Command::new("uwsm-app");
+    uwsm.args(["-t", "service", "--", &desktop_entry])
+        .stdin(Stdio::null());
+    configure_omarchy_env(&mut uwsm);
+    match tokio::time::timeout(Duration::from_secs(5), uwsm.output()).await {
+        Ok(Ok(out)) if out.status.success() => {
+            return Ok(format!("launched {}", desktop_id));
+        }
+        Ok(Ok(out)) => {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            if err.contains("Desktop entry not found") {
+                bail!("desktop app '{}' not found", desktop_id);
             }
         }
+        _ => {}
     }
-    run_exec_no_shell(vec!["gtk-launch".into(), desktop_id.clone()], 8_000).await?;
+
+    // 2. Portable detached fallback for non-UWSM hosts: spawn gtk-launch with null stdio so we
+    //    never hang waiting for a long-lived GUI window to close stdout/stderr.
+    let mut gtk = Command::new("gtk-launch");
+    gtk.arg(&desktop_id)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    configure_omarchy_env(&mut gtk);
+    let mut child = gtk
+        .spawn()
+        .map_err(|e| anyhow::anyhow!("failed to launch {}: {}", desktop_id, e))?;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    if let Ok(Some(status)) = child.try_wait() {
+        if !status.success() {
+            bail!("gtk-launch {} exited with status {}", desktop_id, status);
+        }
+    }
     Ok(format!("launched {}", desktop_id))
 }
 
