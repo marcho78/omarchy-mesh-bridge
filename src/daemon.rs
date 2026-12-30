@@ -1,5 +1,5 @@
 use crate::auth::{AuthDecision, AuthGate, AuthState, ChallengeOutcome, EnvelopeCheck};
-use crate::config::{format_node_id_hex, load_config, save_secure_json, Config, OmarchyConfig};
+use crate::config::{format_node_id_hex, load_config, load_tasks_file, save_secure_json, Config, OmarchyConfig};
 use crate::formatter::split_lora_reply;
 use crate::handlers::{ActionPlan, CommandTier, Handler};
 use crate::parser::{parse_command_message, ParsedInput};
@@ -8,12 +8,39 @@ use anyhow::Result;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+const MENU_PAGE_SIZE: usize = 6;
+const SUGGESTION_TTL_MS: u64 = 120_000;
+
+#[derive(Debug, Clone)]
+struct MenuItem {
+    label: String,
+    verb: String,
+    args: Vec<String>,
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut curr = vec![0usize; b.len() + 1];
+    for (i, &ca) in a.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b.len()]
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,6 +82,8 @@ pub struct BridgeDaemon {
     auth: AuthGate<ActionPlan>,
     last_seq_id: u64,
     seeded: bool,
+    menu_page_by_peer: HashMap<u32, usize>,
+    pending_suggestions: HashMap<u32, (u64, Vec<MenuItem>)>,
 }
 
 impl BridgeDaemon {
@@ -77,6 +106,8 @@ impl BridgeDaemon {
             auth,
             last_seq_id: state.last_seq_id,
             seeded: state.seeded,
+            menu_page_by_peer: HashMap::new(),
+            pending_suggestions: HashMap::new(),
         }
     }
 
@@ -156,6 +187,111 @@ impl BridgeDaemon {
         }
     }
 
+    /// Build the deterministic speed-dial menu for `peer_id`, strictly filtered by the peer's
+    /// active profile, host mode ceiling, and enabled host features.
+    fn build_speed_dial_menu(&self, peer_id: u32) -> Vec<MenuItem> {
+        let mut items: Vec<MenuItem> = Vec::new();
+
+        // Slot 1: status (always first if readable)
+        let status_cap = if self.config.modc.enabled { "modc:read" } else { "omarchy:read" };
+        if self.auth.check_policy(peer_id, CommandTier::Read, status_cap, None).is_ok() {
+            items.push(MenuItem { label: "status".into(), verb: "status".into(), args: vec![] });
+        }
+
+        // Next slots: allowlisted apps & commands from tasks.json (sorted alphabetically by key)
+        if self.config.omarchy.enabled {
+            let tasks = load_tasks_file(&self.config.resolved_tasks_file()).tasks;
+            for (name, def) in tasks {
+                let tier = if def.tier.eq_ignore_ascii_case("read") {
+                    CommandTier::Read
+                } else {
+                    CommandTier::Write
+                };
+                if self.auth.check_policy(peer_id, tier, "tasks:run", Some(&name)).is_ok() {
+                    items.push(MenuItem {
+                        label: name.clone(),
+                        verb: "run".into(),
+                        args: vec![name],
+                    });
+                }
+            }
+
+            // Everyday desktop controls
+            let built_ins: &[(&str, bool, CommandTier, &str)] = &[
+                ("lock", self.config.omarchy.allow_lock, CommandTier::Write, "omarchy:lock"),
+                ("mute", self.config.omarchy.allow_controls, CommandTier::Write, "omarchy:controls"),
+                ("dnd", self.config.omarchy.allow_controls, CommandTier::Write, "omarchy:controls"),
+                ("nightlight", self.config.omarchy.allow_controls, CommandTier::Write, "omarchy:controls"),
+                ("battery", true, CommandTier::Read, "omarchy:read"),
+                ("theme", true, CommandTier::Read, "omarchy:read"),
+            ];
+            for &(label, enabled, tier, cap) in built_ins {
+                if enabled && self.auth.check_policy(peer_id, tier, cap, None).is_ok() {
+                    items.push(MenuItem {
+                        label: label.into(),
+                        verb: label.into(),
+                        args: vec![],
+                    });
+                }
+            }
+        }
+
+        if self.config.modc.enabled
+            && self.auth.check_policy(peer_id, CommandTier::Read, "modc:read", None).is_ok()
+        {
+            for verb in ["apps", "vms", "backups"] {
+                items.push(MenuItem { label: verb.into(), verb: verb.into(), args: vec![] });
+            }
+        }
+
+        items
+    }
+
+    fn format_menu_page(items: &[MenuItem], page_1based: usize) -> (String, usize) {
+        if items.is_empty() {
+            return ("No commands allowed for this profile.".into(), 1);
+        }
+        let total_pages = items.len().div_ceil(MENU_PAGE_SIZE);
+        let page = page_1based.clamp(1, total_pages);
+        let start = (page - 1) * MENU_PAGE_SIZE;
+        let end = (start + MENU_PAGE_SIZE).min(items.len());
+        let list = items[start..end]
+            .iter()
+            .enumerate()
+            .map(|(i, item)| format!("{}:{}", start + i + 1, item.label))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let footer = if total_pages > 1 {
+            format!("Reply 1-{} or 'more' ({}/{})", items.len(), page, total_pages)
+        } else {
+            format!("Reply 1-{}", items.len())
+        };
+        (format!("{}\n{}", list, footer), page)
+    }
+
+    fn suggest_matches(&self, peer_id: u32, query: &str) -> Vec<MenuItem> {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let menu = self.build_speed_dial_menu(peer_id);
+        let mut scored: Vec<(usize, MenuItem)> = Vec::new();
+        for item in menu {
+            let lbl = item.label.to_ascii_lowercase();
+            if lbl.contains(&q) || q.contains(&lbl) {
+                scored.push((0, item));
+            } else {
+                let d = edit_distance(&q, &lbl);
+                let max_d = if q.len() >= 5 { 2 } else { 1 };
+                if d <= max_d {
+                    scored.push((d, item));
+                }
+            }
+        }
+        scored.sort_by_key(|(score, _)| *score);
+        scored.into_iter().take(4).map(|(_, item)| item).collect()
+    }
+
     fn resolve_action(&self, verb: &str, args: &[String]) -> Option<ActionPlan> {
         if verb == "help" {
             let modc_on = self.config.modc.enabled;
@@ -168,9 +304,9 @@ impl BridgeDaemon {
                 run: Box::new(move || {
                     Box::pin(async move {
                         if modc_on {
-                            Ok("Cmds: status, apps, vms, backups, tasks, open <app>, run <task>, omarchy session|lock|notify|remind|theme|mute|nightlight|dnd, auth <totp>, logout".into())
+                            Ok("Send '?' for numbered menu, or: status, open <app>, lock, mute, dnd, notify <msg>, apps, vms, tasks, auth <totp>".into())
                         } else {
-                            Ok("Omarchy: status, tasks, open <app>, run <task>, theme [name], omarchy lock|notify <msg>|remind <m> <msg>|mute|mic|nightlight|dnd|battery, auth <totp>, logout".into())
+                            Ok("Send '?' for numbered menu, or: status, open <app>, lock, mute, dnd, night, bat, notify <msg>, tasks, auth <totp>".into())
                         }
                     })
                 }),
@@ -265,7 +401,7 @@ impl BridgeDaemon {
                 }
                 return Ok(());
             }
-            ParsedInput::Command { totp, verb, args } => {
+            ParsedInput::Command { totp, mut verb, mut args } => {
                 // Built-in timed session commands: "auth <totp>", "unlock <totp>", "<totp> auth", and "logout" / "bye" / "relock".
                 if matches!(verb.as_str(), "auth" | "unlock") {
                     let code = totp.as_deref().or_else(|| args.first().map(String::as_str)).unwrap_or("");
@@ -281,7 +417,7 @@ impl BridgeDaemon {
                             self.audit(json!({ "outcome": "ok", "authMethod": "totp", "peer": format_node_id_hex(peer_id), "summary": format!("session unlocked ({}m)", mins) }));
                             self.send_reply(
                                 peer_id,
-                                &format!("OK: unlocked for {}m (routine cmds need no OTP; send 'logout' to lock)", mins),
+                                &format!("OK: unlocked for {}m (send '?' for menu, 'logout' to lock)", mins),
                             )
                             .await?;
                         }
@@ -305,10 +441,82 @@ impl BridgeDaemon {
                     return Ok(());
                 }
 
+                // Speed-dial menu over LoRa: "?", "menu", "m", "more", "next"
+                if matches!(verb.as_str(), "?" | "menu" | "m" | "more" | "next") {
+                    if self.auth.is_paused() {
+                        self.audit(json!({ "outcome": "deny", "reason": "bridge_paused", "peer": format_node_id_hex(peer_id), "verb": verb }));
+                        self.send_reply(peer_id, "DENIED: bridge_paused").await?;
+                        return Ok(());
+                    }
+                    self.pending_suggestions.remove(&peer_id);
+                    let items = self.build_speed_dial_menu(peer_id);
+                    let total_pages = items.len().max(1).div_ceil(MENU_PAGE_SIZE);
+                    let target_page = if matches!(verb.as_str(), "more" | "next") {
+                        let prev = self.menu_page_by_peer.get(&peer_id).copied().unwrap_or(1);
+                        if prev >= total_pages { 1 } else { prev + 1 }
+                    } else {
+                        args.first()
+                            .and_then(|s| s.parse::<usize>().ok())
+                            .unwrap_or(1)
+                    };
+                    let (reply, actual_page) = Self::format_menu_page(&items, target_page);
+                    self.menu_page_by_peer.insert(peer_id, actual_page);
+                    self.audit(json!({ "outcome": "ok", "peer": format_node_id_hex(peer_id), "summary": format!("menu page {}/{}", actual_page, total_pages) }));
+                    self.send_reply(peer_id, &reply).await?;
+                    return Ok(());
+                }
+
+                // Speed-dial / disambiguation numeric pick: "1", "2", ... (or "<totp> 2")
+                if args.is_empty() && !verb.is_empty() && verb.bytes().all(|b| b.is_ascii_digit()) {
+                    if let Ok(slot) = verb.parse::<usize>() {
+                        let mut picked: Option<MenuItem> = None;
+                        if let Some((exp, list)) = self.pending_suggestions.get(&peer_id) {
+                            if *exp > now_ms && slot >= 1 && slot <= list.len() {
+                                picked = Some(list[slot - 1].clone());
+                                self.pending_suggestions.remove(&peer_id);
+                            } else if *exp <= now_ms {
+                                self.pending_suggestions.remove(&peer_id);
+                            }
+                        }
+                        if picked.is_none() {
+                            let menu = self.build_speed_dial_menu(peer_id);
+                            if slot >= 1 && slot <= menu.len() {
+                                picked = Some(menu[slot - 1].clone());
+                            } else {
+                                self.send_reply(peer_id, &format!("Slot #{} not found. Send '?' for menu.", slot))
+                                    .await?;
+                                return Ok(());
+                            }
+                        }
+                        if let Some(item) = picked {
+                            verb = item.verb;
+                            args = item.args;
+                        }
+                    }
+                }
+
                 let Some(action) = self.resolve_action(&verb, &args) else {
+                    let suggestions = self.suggest_matches(peer_id, &verb);
                     self.audit(json!({ "outcome": "unknown_cmd", "peer": format_node_id_hex(peer_id), "verb": verb }));
-                    self.send_reply(peer_id, &format!("Unknown cmd '{}'. Send 'help'", verb))
+                    if !suggestions.is_empty() {
+                        let choices = suggestions
+                            .iter()
+                            .enumerate()
+                            .map(|(i, item)| format!("{}:{}", i + 1, item.label))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let count = suggestions.len();
+                        self.pending_suggestions
+                            .insert(peer_id, (now_ms + SUGGESTION_TTL_MS, suggestions));
+                        self.send_reply(
+                            peer_id,
+                            &format!("Did you mean: {}? Reply 1-{} or '?'", choices, count),
+                        )
                         .await?;
+                    } else {
+                        self.send_reply(peer_id, &format!("Unknown '{}'. Send '?' for numbered menu.", verb))
+                            .await?;
+                    }
                     return Ok(());
                 };
 

@@ -417,3 +417,97 @@ async fn end_to_end_pki_trusted_and_timed_session_flows() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn end_to_end_speed_dial_menu_fuzzy_and_did_you_mean() {
+    let dir = std::env::temp_dir().join(format!("omarchy-bridge-menu-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg_path = dir.join("config.json");
+    let tasks_path = dir.join("tasks.json");
+    std::fs::write(
+        &tasks_path,
+        serde_json::to_string(&json!({
+            "tasks": {
+                "disk-free": { "tier": "read", "exec": ["echo", "disk-ok"], "timeoutMs": 3000 },
+                "disk-check": { "tier": "read", "exec": ["echo", "check-ok"], "timeoutMs": 3000 },
+                "google-chrome": { "description": "Google Chrome", "tier": "write", "exec": ["echo", "chrome-ok"], "timeoutMs": 3000 }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    const PEER: u32 = 0x20edcf8f;
+    let clock: u64 = 1_700_000_005_000;
+    let inbox: Arc<Mutex<Vec<MeshMessage>>> = Arc::new(Mutex::new(Vec::new()));
+    let replies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let radio_url = {
+        let inbox = inbox.clone();
+        let replies = replies.clone();
+        spawn_http_mock(move |method, path, _auth, body| {
+            if method == "GET" && path == "/api/v1/mesh/state" {
+                let msgs = inbox.lock().unwrap().clone();
+                return (200, json!({ "activeProtocol": 1, "revision": msgs.len(), "peers": [], "messages": msgs }));
+            }
+            if method == "POST" && path == "/api/v1/mesh/send" {
+                let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                replies.lock().unwrap().push(parsed);
+                return (200, json!({ "ok": true }));
+            }
+            (404, json!({ "error": "not found" }))
+        })
+        .await
+    };
+
+    let mut cfg = Config::default().normalize();
+    cfg.radio.base_url = radio_url;
+    cfg.modc.enabled = false;
+    cfg.omarchy.tasks_file = tasks_path.to_string_lossy().into_owned();
+    cfg.state_file = dir.join("state.json").to_string_lossy().into_owned();
+    cfg.audit_log_file = dir.join("audit.jsonl").to_string_lossy().into_owned();
+    commit_paired_peer(
+        &mut cfg,
+        &PairingCandidate { node_id: PEER, node_id_hex: "!20edcf8f".into(), sender: "T-Deck".into(), protocol: 1, pki: true, rssi: -60.0, snr: 10.0, hops: 0 },
+        Some("T-Deck"),
+        PeerRole::Owner,
+        Some("home-admin"),
+        true,
+        AuthMode::PkiTrusted,
+    );
+    save_secure_json(&cfg_path, &cfg).unwrap();
+
+    let radio: Arc<dyn RadioAdapter> = Arc::new(OffGridHttpAdapter::new(&cfg.radio).unwrap());
+    let handlers: Vec<Box<dyn Handler>> = vec![Box::new(OmarchyHandler::with_shared(
+        std::sync::Arc::new(std::sync::RwLock::new(cfg.omarchy.clone())),
+        true,
+    ))];
+    let mut daemon = BridgeDaemon::new(cfg.clone(), Some(cfg_path.clone()), radio, handlers);
+    assert_eq!(daemon.poll_once(clock).await.unwrap(), 0);
+
+    // 1. "?" returns numbered menu (1:status 2:disk-check 3:disk-free 4:google-chrome ...)
+    // 2. "4" executes slot #4 (google-chrome) directly with zero OTP!
+    // 3. "chrome" fuzzy-matches google-chrome uniquely!
+    // 4. "disk" is ambiguous -> "Did you mean: 1:disk-check 2:disk-free?" -> replying "2" runs disk-free!
+    {
+        let mut q = inbox.lock().unwrap();
+        q.push(MeshMessage { seq_id: 2, protocol: 1, is_channel: false, peer_node_id: PEER, pki: true, text: "?".into(), ..Default::default() });
+        q.push(MeshMessage { seq_id: 3, protocol: 1, is_channel: false, peer_node_id: PEER, pki: true, text: "4".into(), ..Default::default() });
+        q.push(MeshMessage { seq_id: 4, protocol: 1, is_channel: false, peer_node_id: PEER, pki: true, text: "chrome".into(), ..Default::default() });
+        q.push(MeshMessage { seq_id: 5, protocol: 1, is_channel: false, peer_node_id: PEER, pki: true, text: "disk".into(), ..Default::default() });
+        q.push(MeshMessage { seq_id: 6, protocol: 1, is_channel: false, peer_node_id: PEER, pki: true, text: "2".into(), ..Default::default() });
+    }
+    daemon.poll_once(clock).await.unwrap();
+    {
+        let sent = replies.lock().unwrap();
+        assert_eq!(sent.len(), 5);
+        assert!(sent[0]["text"].as_str().unwrap().contains("1:status 2:disk-check 3:disk-free 4:google-chrome"));
+        assert!(sent[1]["text"].as_str().unwrap().contains("OK(google-chrome): chrome-ok"));
+        assert!(sent[2]["text"].as_str().unwrap().contains("OK(google-chrome): chrome-ok"));
+        assert!(sent[3]["text"].as_str().unwrap().contains("Did you mean: 1:disk-check 2:disk-free"));
+        assert!(sent[4]["text"].as_str().unwrap().contains("OK(disk-free): disk-ok"));
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
