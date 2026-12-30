@@ -5,9 +5,9 @@ import QtQuick.Layouts
 
 ApplicationWindow {
     id: win
-    width: 1080
+    width: 1100
     height: 740
-    minimumWidth: 820
+    minimumWidth: 840
     minimumHeight: 560
     visible: true
     title: "Mesh Bridge"
@@ -18,19 +18,30 @@ ApplicationWindow {
     Material.background: theme.background
     Material.foreground: theme.foreground
 
-    // Live tonal surface palette derived from Omarchy's active theme (works in dark & light themes).
+    // High-contrast live theme tokens derived from Omarchy's active palette (WCAG AA+ on dark & light themes).
     readonly property color fg: theme.foreground
+    readonly property color brightFg: theme.light
+        ? Qt.darker(fg, 1.15)
+        : Qt.tint(theme.colors.bright_foreground || fg, Qt.rgba(1, 1, 1, 0.35))
     readonly property color bg: theme.background
-    readonly property color surfaceRail: Qt.tint(bg, Qt.rgba(fg.r, fg.g, fg.b, theme.light ? 0.032 : 0.038))
-    readonly property color surfaceCard: Qt.tint(bg, Qt.rgba(fg.r, fg.g, fg.b, theme.light ? 0.028 : 0.044))
-    readonly property color surfaceElevated: Qt.tint(bg, Qt.rgba(fg.r, fg.g, fg.b, theme.light ? 0.055 : 0.072))
-    readonly property color hairline: Qt.rgba(fg.r, fg.g, fg.b, theme.light ? 0.11 : 0.095)
-    readonly property color hairlineSubtle: Qt.rgba(fg.r, fg.g, fg.b, theme.light ? 0.075 : 0.065)
-    readonly property color textSecondary: Qt.rgba(fg.r, fg.g, fg.b, theme.light ? 0.64 : 0.62)
-    readonly property color textTertiary: Qt.rgba(fg.r, fg.g, fg.b, theme.light ? 0.48 : 0.46)
-    readonly property color colorOk: theme.colors.green || "#22c55e"
-    readonly property color colorWarn: theme.colors.yellow || "#f59e0b"
-    readonly property color colorDanger: theme.colors.red || "#ef4444"
+    readonly property color surfaceRail: theme.light
+        ? Qt.tint(bg, Qt.rgba(0, 0, 0, 0.035))
+        : Qt.tint(bg, Qt.rgba(1, 1, 1, 0.04))
+    readonly property color surfaceCard: theme.light
+        ? "#ffffff"
+        : (theme.colors.lighter_background || Qt.tint(bg, Qt.rgba(1, 1, 1, 0.075)))
+    readonly property color surfaceTrack: theme.light
+        ? Qt.tint(bg, Qt.rgba(0, 0, 0, 0.06))
+        : Qt.tint(surfaceCard, Qt.rgba(0, 0, 0, 0.32))
+    readonly property color surfaceHover: Qt.rgba(brightFg.r, brightFg.g, brightFg.b, theme.light ? 0.06 : 0.08)
+    readonly property color hairline: Qt.rgba(brightFg.r, brightFg.g, brightFg.b, theme.light ? 0.14 : 0.14)
+    readonly property color hairlineSubtle: Qt.rgba(brightFg.r, brightFg.g, brightFg.b, theme.light ? 0.09 : 0.10)
+    readonly property color textBody: Qt.rgba(brightFg.r, brightFg.g, brightFg.b, theme.light ? 0.90 : 0.92)
+    readonly property color textSecondary: Qt.rgba(brightFg.r, brightFg.g, brightFg.b, theme.light ? 0.72 : 0.78)
+    readonly property color textTertiary: Qt.rgba(brightFg.r, brightFg.g, brightFg.b, theme.light ? 0.60 : 0.64)
+    readonly property color colorOk: theme.light ? Qt.darker(theme.colors.green || "#16a34a", 1.15) : Qt.tint(theme.colors.green || "#22c55e", Qt.rgba(1, 1, 1, 0.12))
+    readonly property color colorWarn: theme.light ? Qt.darker(theme.colors.yellow || "#d97706", 1.15) : Qt.tint(theme.colors.yellow || "#f59e0b", Qt.rgba(1, 1, 1, 0.14))
+    readonly property color colorDanger: theme.light ? Qt.darker(theme.colors.red || "#dc2626", 1.12) : Qt.tint(theme.colors.red || "#ef4444", Qt.rgba(1, 1, 1, 0.16))
     readonly property color modalScrim: Qt.rgba(0, 0, 0, theme.light ? 0.34 : 0.64)
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
@@ -38,8 +49,9 @@ ApplicationWindow {
     readonly property bool isCapped: backend.hostMode.indexOf("profile:") === 0
 
     property int currentTab: backend.initialTab
+    property int commandsSubTab: 0 // 0 = Allowed on LoRa, 1 = App Catalog
     property int selectedProfileIndex: 0
-    property string appFilter: ""
+    property string commandsFilter: ""
 
     // Profile editor working state
     property string editProfileId: ""
@@ -51,7 +63,7 @@ ApplicationWindow {
     property var editAllowedTasks: []
     property bool editAllTasksWildcard: false
 
-    // Settings working toggle state (synced from backend when not typing)
+    // Settings working toggle state
     property bool setOmarchyEnabled: true
     property bool setOmarchyAllowLock: true
     property bool setOmarchyAllowNotify: true
@@ -72,32 +84,6 @@ ApplicationWindow {
         { id: "totp", label: qsTr("Every Command") }
     ]
 
-    function authModeIndex(mode) {
-        if (mode === "pki-trusted") return 0
-        if (mode === "session") return 1
-        return 2
-    }
-
-    function authModeLabel(mode) {
-        if (mode === "pki-trusted") return qsTr("PKI Trusted")
-        if (mode === "session") return qsTr("Timed Session")
-        return qsTr("Every Command")
-    }
-
-    function authModeTone(mode) {
-        if (mode === "pki-trusted") return "ok"
-        if (mode === "session") return "accent"
-        return "neutral"
-    }
-
-    function authModeDescription(mode) {
-        if (mode === "pki-trusted")
-            return qsTr("PKI-encrypted DMs run routine commands with zero OTP; high-privilege actions step up.")
-        if (mode === "session")
-            return qsTr("Unlock once with TOTP (auth <code>), then run routine commands until timeout or logout.")
-        return qsTr("Require a fresh 6-digit TOTP code before every command.")
-    }
-
     readonly property bool typing: pairDialog.opened
         || newProfileDialog.opened
         || newCmdDialog.opened
@@ -108,8 +94,22 @@ ApplicationWindow {
         { glyph: "󰒃", title: qsTr("Profiles"), hint: "2" },
         { glyph: "󰀻", title: qsTr("Commands & Apps"), hint: "3" },
         { glyph: "󰐻", title: qsTr("Devices"), hint: "4" },
-        { glyph: "󰒓", title: qsTr("Settings & Activity"), hint: "5" }
+        { glyph: "󰒓", title: qsTr("Connections & Settings"), hint: "5" }
     ]
+
+    function authModeIndex(mode) {
+        if (mode === "pki-trusted") return 0
+        if (mode === "session") return 1
+        return 2
+    }
+
+    function authModeDescription(mode) {
+        if (mode === "pki-trusted")
+            return qsTr("PKI-encrypted DMs run routine commands with zero OTP; high-privilege actions step up.")
+        if (mode === "session")
+            return qsTr("Unlock once with TOTP (auth <code>), then run routine commands until timeout or logout.")
+        return qsTr("Require a fresh 6-digit TOTP code before every command.")
+    }
 
     function activeModeTone() {
         if (isPaused) return "danger"
@@ -146,12 +146,53 @@ ApplicationWindow {
         return "neutral"
     }
 
-    function isDesktopAppAllowed(desktopId) {
+    function findAllowedTaskByDesktopId(desktopId) {
         const tasks = backend.tasks || []
         for (let i = 0; i < tasks.length; ++i) {
-            if (tasks[i].desktopId === desktopId) return true
+            if (tasks[i].desktopId === desktopId) return tasks[i].name
         }
-        return false
+        return ""
+    }
+
+    function filteredAllowedTasks() {
+        const list = backend.tasks || []
+        const q = commandsFilter.trim().toLowerCase()
+        if (q.length === 0) return list
+        const out = []
+        for (let i = 0; i < list.length; ++i) {
+            const t = list[i]
+            if ((t.name || "").toLowerCase().indexOf(q) >= 0
+                || (t.description || "").toLowerCase().indexOf(q) >= 0
+                || (t.execDisplay || "").toLowerCase().indexOf(q) >= 0) {
+                out.push(t)
+            }
+        }
+        return out
+    }
+
+    function filteredDesktopApps() {
+        const list = backend.desktopApps || []
+        const q = commandsFilter.trim().toLowerCase()
+        if (q.length === 0) return list.slice(0, 100)
+        const out = []
+        for (let i = 0; i < list.length; ++i) {
+            const a = list[i]
+            if ((a.name || "").toLowerCase().indexOf(q) >= 0
+                || (a.desktopId || "").toLowerCase().indexOf(q) >= 0
+                || (a.comment || "").toLowerCase().indexOf(q) >= 0) {
+                out.push(a)
+                if (out.length >= 100) break
+            }
+        }
+        return out
+    }
+
+    function slugifyAppAlias(desktopId) {
+        const s = (desktopId || "").toLowerCase()
+        const parts = s.split(".")
+        const base = parts[parts.length - 1]
+        const cleaned = base.replace(/[^a-z0-9._-]/g, "-").replace(/^-+/, "")
+        return cleaned.length > 0 ? cleaned.slice(0, 32) : "app"
     }
 
     function loadProfileIntoEditor(idx) {
@@ -179,8 +220,8 @@ ApplicationWindow {
         editAllTasksWildcard = tasks.indexOf("*") >= 0
         editAllowedTasks = tasks.filter(function(t) { return t !== "*" })
         Qt.callLater(function() {
-            if (profileLabelField) profileLabelField.cursorPosition = 0
-            if (profileDescField) profileDescField.cursorPosition = 0
+            if (profileLabelField) profileLabelField.resetCursor()
+            if (profileDescField) profileDescField.resetCursor()
         })
     }
 
@@ -222,31 +263,6 @@ ApplicationWindow {
             splitCsv(editModcVms),
             tasksOut
         )
-    }
-
-    function filteredDesktopApps() {
-        const list = backend.desktopApps || []
-        const q = appFilter.trim().toLowerCase()
-        if (q.length === 0) return list.slice(0, 80)
-        const out = []
-        for (let i = 0; i < list.length; ++i) {
-            const a = list[i]
-            if ((a.name || "").toLowerCase().indexOf(q) >= 0
-                || (a.desktopId || "").toLowerCase().indexOf(q) >= 0
-                || (a.comment || "").toLowerCase().indexOf(q) >= 0) {
-                out.push(a)
-                if (out.length >= 80) break
-            }
-        }
-        return out
-    }
-
-    function slugifyAppAlias(desktopId) {
-        const s = (desktopId || "").toLowerCase()
-        const parts = s.split(".")
-        const base = parts[parts.length - 1]
-        const cleaned = base.replace(/[^a-z0-9._-]/g, "-").replace(/^-+/, "")
-        return cleaned.length > 0 ? cleaned.slice(0, 32) : "app"
     }
 
     function capabilityTitle(cap) {
@@ -304,8 +320,8 @@ ApplicationWindow {
         setRequirePki = backend.requirePki
         setRequireTotpReads = backend.requireTotpForReads
         Qt.callLater(function() {
-            if (radioUrlField) radioUrlField.cursorPosition = 0
-            if (modcUrlField) modcUrlField.cursorPosition = 0
+            if (radioUrlField) radioUrlField.resetCursor()
+            if (modcUrlField) modcUrlField.resetCursor()
         })
     }
 
@@ -391,13 +407,14 @@ ApplicationWindow {
             anchors.fill: parent
             spacing: 0
 
-            // LEFT NAVIGATION RAIL (Apple System Settings / M3 Navigation Rail)
+            // =========================================================================
+            // LEFT NAVIGATION SIDEBAR (Calm Linear / macOS System Settings Rail)
+            // =========================================================================
             Rectangle {
-                Layout.preferredWidth: 256
+                Layout.preferredWidth: 238
                 Layout.fillHeight: true
                 color: win.surfaceRail
 
-                // Crisp 1px vertical hairline divider on trailing edge
                 Rectangle {
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
@@ -408,27 +425,29 @@ ApplicationWindow {
 
                 ColumnLayout {
                     anchors.fill: parent
-                    anchors.margins: 16
+                    anchors.leftMargin: 14
+                    anchors.rightMargin: 14
+                    anchors.topMargin: 18
+                    anchors.bottomMargin: 14
                     spacing: 12
 
-                    // Brand lockup
+                    // Brand lockup (circular emblem + crisp title)
                     RowLayout {
                         Layout.fillWidth: true
+                        Layout.leftMargin: 4
                         spacing: 10
 
                         Rectangle {
-                            implicitWidth: 34
-                            implicitHeight: 34
-                            radius: theme.radius
+                            implicitWidth: 32
+                            implicitHeight: 32
+                            radius: 16
                             color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.14 : 0.16)
-                            border.width: 1
-                            border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.28)
 
                             Label {
                                 anchors.centerIn: parent
                                 textFormat: Text.PlainText
                                 text: "󰐻"
-                                font.pixelSize: 17
+                                font.pixelSize: 16
                                 color: theme.accent
                             }
                         }
@@ -441,9 +460,9 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 textFormat: Text.PlainText
                                 text: "Mesh Bridge"
-                                font.pixelSize: 15
+                                font.pixelSize: 14
                                 font.weight: Font.DemiBold
-                                color: theme.foreground
+                                color: win.brightFg
                                 elide: Text.ElideRight
                             }
 
@@ -453,24 +472,22 @@ ApplicationWindow {
                                 text: backend.hostname
                                 font.pixelSize: 11
                                 font.family: "monospace"
-                                color: win.textSecondary
+                                color: win.textTertiary
                                 elide: Text.ElideRight
                             }
                         }
                     }
 
-                    // Subtle semantic live mode badge (replaces harsh solid rectangle)
+                    // Quiet status pill (live circular dot, borderless soft tint)
                     Rectangle {
                         id: modeBadgeRect
                         Layout.fillWidth: true
-                        implicitHeight: 34
+                        implicitHeight: 30
                         radius: Math.min(4, theme.radius)
                         readonly property color toneCol: win.isPaused
                             ? win.colorDanger
                             : (win.isCapped ? win.colorWarn : win.colorOk)
-                        color: Qt.rgba(toneCol.r, toneCol.g, toneCol.b, theme.light ? 0.12 : 0.14)
-                        border.width: 1
-                        border.color: Qt.rgba(toneCol.r, toneCol.g, toneCol.b, theme.light ? 0.26 : 0.28)
+                        color: Qt.rgba(toneCol.r, toneCol.g, toneCol.b, theme.light ? 0.11 : 0.13)
 
                         RowLayout {
                             anchors.fill: parent
@@ -479,9 +496,9 @@ ApplicationWindow {
                             spacing: 8
 
                             Rectangle {
-                                implicitWidth: 7
-                                implicitHeight: 7
-                                radius: 3.5
+                                implicitWidth: 6
+                                implicitHeight: 6
+                                radius: 3
                                 color: modeBadgeRect.toneCol
                             }
 
@@ -491,7 +508,7 @@ ApplicationWindow {
                                 textFormat: Text.PlainText
                                 elide: Text.ElideRight
                                 font.pixelSize: 12
-                                font.weight: Font.DemiBold
+                                font.weight: Font.Medium
                                 color: modeBadgeRect.toneCol
                                 text: win.isPaused
                                     ? qsTr("Mode: Paused")
@@ -506,10 +523,10 @@ ApplicationWindow {
                         color: win.hairlineSubtle
                     }
 
-                    // Navigation items
+                    // Navigation items (borderless, crisp typography, subtle shortcut digit)
                     ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 3
+                        spacing: 2
 
                         Repeater {
                             model: win.navItems
@@ -520,25 +537,19 @@ ApplicationWindow {
                                 readonly property bool selected: win.currentTab === index
 
                                 Layout.fillWidth: true
-                                implicitHeight: 38
+                                implicitHeight: 36
                                 radius: Math.min(4, theme.radius)
                                 color: selected
-                                    ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.13 : 0.15)
-                                    : (navMouse.containsMouse
-                                        ? Qt.rgba(win.fg.r, win.fg.g, win.fg.b, theme.light ? 0.055 : 0.065)
-                                        : "transparent")
-
+                                    ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.12 : 0.14)
+                                    : (navMouse.containsMouse ? win.surfaceHover : "transparent")
                                 Behavior on color { ColorAnimation { duration: 110 } }
 
-                                // Subtle leading accent indicator bar
                                 Rectangle {
                                     visible: navRow.selected
                                     anchors.left: parent.left
-                                    anchors.leftMargin: 2
                                     anchors.verticalCenter: parent.verticalCenter
-                                    width: 3
-                                    height: 18
-                                    radius: 1.5
+                                    width: 2
+                                    height: 16
                                     color: theme.accent
                                 }
 
@@ -561,24 +572,16 @@ ApplicationWindow {
                                         text: navRow.modelData.title
                                         font.pixelSize: 13
                                         font.weight: navRow.selected ? Font.DemiBold : Font.Normal
-                                        color: navRow.selected ? theme.foreground : Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.84)
+                                        color: navRow.selected ? win.brightFg : win.textBody
                                         elide: Text.ElideRight
                                     }
 
-                                    Rectangle {
-                                        implicitWidth: 20
-                                        implicitHeight: 20
-                                        radius: Math.min(4, theme.radius)
-                                        color: Qt.rgba(win.fg.r, win.fg.g, win.fg.b, theme.light ? 0.055 : 0.065)
-
-                                        Label {
-                                            anchors.centerIn: parent
-                                            textFormat: Text.PlainText
-                                            text: navRow.modelData.hint
-                                            font.pixelSize: 10
-                                            font.family: "monospace"
-                                            color: win.textTertiary
-                                        }
+                                    Label {
+                                        textFormat: Text.PlainText
+                                        text: navRow.modelData.hint
+                                        font.pixelSize: 11
+                                        font.family: "monospace"
+                                        color: win.textTertiary
                                     }
                                 }
 
@@ -595,23 +598,28 @@ ApplicationWindow {
 
                     Item { Layout.fillHeight: true }
 
-                    // Primary & secondary quick actions
-                    ActionButton {
-                        id: pairNavBtn
-                        objectName: "pairNavButton"
+                    // Clean stacked quick actions
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        variant: "primary"
-                        leadingGlyph: "󰐻"
-                        text: qsTr("Pair Radio")
-                        onClicked: { win.currentTab = 3; pairDialog.open() }
-                    }
+                        spacing: 6
 
-                    ActionButton {
-                        Layout.fillWidth: true
-                        variant: win.isPaused ? "subtle" : "secondary"
-                        leadingGlyph: win.isPaused ? "󰐊" : "󰏤"
-                        text: win.isPaused ? qsTr("Resume Bridge") : qsTr("Pause Bridge")
-                        onClicked: backend.togglePause()
+                        ActionButton {
+                            id: pairNavBtn
+                            objectName: "pairNavButton"
+                            Layout.fillWidth: true
+                            variant: "primary"
+                            leadingGlyph: "󰐻"
+                            text: qsTr("Pair Radio")
+                            onClicked: { win.currentTab = 3; pairDialog.open() }
+                        }
+
+                        ActionButton {
+                            Layout.fillWidth: true
+                            variant: win.isPaused ? "subtle" : "secondary"
+                            leadingGlyph: win.isPaused ? "󰐊" : "󰏤"
+                            text: win.isPaused ? qsTr("Resume Bridge") : qsTr("Pause Bridge")
+                            onClicked: backend.togglePause()
+                        }
                     }
 
                     Rectangle {
@@ -620,15 +628,16 @@ ApplicationWindow {
                         color: win.hairlineSubtle
                     }
 
-                    // Bottom daemon health & shortcuts trigger
+                    // Quiet daemon footer + shortcuts button
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 6
+                        Layout.leftMargin: 4
+                        spacing: 8
 
                         Rectangle {
-                            implicitWidth: 7
-                            implicitHeight: 7
-                            radius: 3.5
+                            implicitWidth: 6
+                            implicitHeight: 6
+                            radius: 3
                             color: backend.daemonActive ? win.colorOk : win.textTertiary
                         }
 
@@ -651,37 +660,38 @@ ApplicationWindow {
                 }
             }
 
+            // =========================================================================
             // RIGHT WORKSPACE STACK + ERROR BANNER
+            // =========================================================================
             ColumnLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 spacing: 0
 
-                // Subtle tinted inline error banner
                 Rectangle {
                     Layout.fillWidth: true
-                    implicitHeight: backend.errorMessage.length > 0 ? 42 : 0
+                    implicitHeight: backend.errorMessage.length > 0 ? 40 : 0
                     visible: backend.errorMessage.length > 0
-                    color: Qt.rgba(win.colorDanger.r, win.colorDanger.g, win.colorDanger.b, theme.light ? 0.14 : 0.18)
+                    color: Qt.rgba(win.colorDanger.r, win.colorDanger.g, win.colorDanger.b, theme.light ? 0.13 : 0.17)
 
                     Rectangle {
                         anchors.bottom: parent.bottom
                         anchors.left: parent.left
                         anchors.right: parent.right
                         height: 1
-                        color: Qt.rgba(win.colorDanger.r, win.colorDanger.g, win.colorDanger.b, 0.35)
+                        color: Qt.rgba(win.colorDanger.r, win.colorDanger.g, win.colorDanger.b, 0.30)
                     }
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 20
+                        anchors.leftMargin: 24
                         anchors.rightMargin: 12
                         spacing: 10
 
                         Label {
                             textFormat: Text.PlainText
                             text: "󰀦"
-                            font.pixelSize: 15
+                            font.pixelSize: 14
                             color: win.colorDanger
                         }
 
@@ -691,7 +701,7 @@ ApplicationWindow {
                             text: backend.errorMessage
                             font.pixelSize: 12
                             font.weight: Font.Medium
-                            color: theme.foreground
+                            color: win.brightFg
                             elide: Text.ElideRight
                         }
 
@@ -715,526 +725,560 @@ ApplicationWindow {
                     // PAGE 0: OVERVIEW
                     // =========================================================================
                     Item {
-                        ScrollView {
-                            id: overviewScroll
+                        ColumnLayout {
                             anchors.fill: parent
-                            contentWidth: availableWidth
+                            spacing: 0
 
+                            // Unified 76px Sticky Header
                             Item {
-                                width: overviewScroll.availableWidth
-                                implicitHeight: overviewCol.implicitHeight + 48
+                                Layout.fillWidth: true
+                                implicitHeight: 76
 
-                                ColumnLayout {
-                                    id: overviewCol
+                                Rectangle {
+                                    anchors.bottom: parent.bottom
                                     anchors.left: parent.left
                                     anchors.right: parent.right
-                                    anchors.top: parent.top
+                                    height: 1
+                                    color: win.hairlineSubtle
+                                }
+
+                                RowLayout {
+                                    anchors.fill: parent
                                     anchors.leftMargin: 28
                                     anchors.rightMargin: 28
-                                    anchors.topMargin: 24
-                                    spacing: 20
-
-                                // Header
-                                RowLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 12
+                                    spacing: 10
 
                                     ColumnLayout {
                                         Layout.fillWidth: true
-                                        spacing: 3
+                                        spacing: 2
 
                                         Label {
                                             Layout.fillWidth: true
                                             textFormat: Text.PlainText
                                             text: qsTr("Bridge Overview")
-                                            font.pixelSize: 22
+                                            font.pixelSize: 19
                                             font.weight: Font.DemiBold
-                                            color: theme.foreground
+                                            color: win.brightFg
+                                            elide: Text.ElideRight
                                         }
 
                                         Label {
                                             Layout.fillWidth: true
                                             textFormat: Text.PlainText
-                                            text: qsTr("Monitor your LoRa bridge service, active security ceiling, and recent commands.")
+                                            text: qsTr("Local LoRa gateway status, active security ceiling, and recent activity.")
                                             font.pixelSize: 12
                                             color: win.textSecondary
-                                            wrapMode: Text.Wrap
+                                            elide: Text.ElideRight
                                         }
                                     }
 
                                     ActionButton {
+                                        Layout.alignment: Qt.AlignVCenter
                                         variant: "secondary"
+                                        leadingGlyph: "󰖟"
                                         text: qsTr("Test Connections")
                                         onClicked: backend.probeConnectivity()
                                     }
 
                                     ActionButton {
-                                        variant: "ghost"
+                                        Layout.alignment: Qt.AlignVCenter
+                                        variant: "secondary"
+                                        leadingGlyph: "󰑐"
                                         text: qsTr("Refresh")
                                         onClicked: backend.refreshAll()
                                     }
                                 }
+                            }
 
-                                // Hero Card: Active Host Mode
-                                SectionCard {
-                                    Layout.fillWidth: true
-                                    title: qsTr("Active Host Mode")
-                                    subtitle: win.activeModeDescription()
+                            ScrollView {
+                                id: overviewScroll
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                contentWidth: availableWidth
 
-                                    headerActions: [
-                                        StatusPill {
-                                            text: win.activeModeLabel()
-                                            tone: win.activeModeTone()
-                                            showDot: true
+                                Item {
+                                    width: overviewScroll.availableWidth
+                                    implicitHeight: overviewCol.implicitHeight + 48
+
+                                    ColumnLayout {
+                                        id: overviewCol
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
+                                        anchors.leftMargin: 28
+                                        anchors.rightMargin: 28
+                                        anchors.topMargin: 22
+                                        spacing: 16
+
+                                        // Active Host Mode Strip
+                                        SectionCard {
+                                            Layout.fillWidth: true
+                                            title: qsTr("Active Host Mode")
+                                            subtitle: win.activeModeDescription()
+
+                                            headerActions: [
+                                                StatusPill {
+                                                    text: win.activeModeLabel()
+                                                    tone: win.activeModeTone()
+                                                    showDot: true
+                                                }
+                                            ]
+
+                                            Rectangle {
+                                                Layout.fillWidth: true
+                                                implicitHeight: modeFlow.implicitHeight + 8
+                                                radius: Math.min(4, theme.radius)
+                                                color: win.surfaceTrack
+
+                                                Flow {
+                                                    id: modeFlow
+                                                    anchors.left: parent.left
+                                                    anchors.right: parent.right
+                                                    anchors.top: parent.top
+                                                    anchors.margins: 4
+                                                    spacing: 4
+
+                                                    // Normal segment
+                                                    Rectangle {
+                                                        id: normSeg
+                                                        readonly property bool active: backend.hostMode === "normal"
+                                                        radius: Math.min(4, theme.radius)
+                                                        implicitWidth: normRow.implicitWidth + 22
+                                                        implicitHeight: 32
+                                                        color: active
+                                                            ? Qt.rgba(win.colorOk.r, win.colorOk.g, win.colorOk.b, theme.light ? 0.16 : 0.20)
+                                                            : (normMouse.containsMouse ? win.surfaceHover : "transparent")
+                                                        Behavior on color { ColorAnimation { duration: 110 } }
+
+                                                        RowLayout {
+                                                            id: normRow
+                                                            anchors.centerIn: parent
+                                                            spacing: 6
+                                                            Rectangle {
+                                                                visible: normSeg.active
+                                                                implicitWidth: 6
+                                                                implicitHeight: 6
+                                                                radius: 3
+                                                                color: win.colorOk
+                                                            }
+                                                            Label {
+                                                                textFormat: Text.PlainText
+                                                                text: qsTr("Normal")
+                                                                font.pixelSize: 12
+                                                                font.weight: normSeg.active ? Font.DemiBold : Font.Medium
+                                                                color: normSeg.active ? win.colorOk : win.brightFg
+                                                            }
+                                                        }
+
+                                                        MouseArea {
+                                                            id: normMouse
+                                                            anchors.fill: parent
+                                                            hoverEnabled: true
+                                                            cursorShape: Qt.PointingHandCursor
+                                                            onClicked: backend.setHostMode("normal")
+                                                        }
+                                                    }
+
+                                                    // Paused segment
+                                                    Rectangle {
+                                                        id: pauseSeg
+                                                        readonly property bool active: win.isPaused
+                                                        radius: Math.min(4, theme.radius)
+                                                        implicitWidth: pauseRow.implicitWidth + 22
+                                                        implicitHeight: 32
+                                                        color: active
+                                                            ? Qt.rgba(win.colorDanger.r, win.colorDanger.g, win.colorDanger.b, theme.light ? 0.15 : 0.20)
+                                                            : (pauseMouse.containsMouse ? win.surfaceHover : "transparent")
+                                                        Behavior on color { ColorAnimation { duration: 110 } }
+
+                                                        RowLayout {
+                                                            id: pauseRow
+                                                            anchors.centerIn: parent
+                                                            spacing: 6
+                                                            Rectangle {
+                                                                visible: pauseSeg.active
+                                                                implicitWidth: 6
+                                                                implicitHeight: 6
+                                                                radius: 3
+                                                                color: win.colorDanger
+                                                            }
+                                                            Label {
+                                                                textFormat: Text.PlainText
+                                                                text: qsTr("Paused")
+                                                                font.pixelSize: 12
+                                                                font.weight: pauseSeg.active ? Font.DemiBold : Font.Medium
+                                                                color: pauseSeg.active ? win.colorDanger : win.brightFg
+                                                            }
+                                                        }
+
+                                                        MouseArea {
+                                                            id: pauseMouse
+                                                            anchors.fill: parent
+                                                            hoverEnabled: true
+                                                            cursorShape: Qt.PointingHandCursor
+                                                            onClicked: backend.setHostMode("paused")
+                                                        }
+                                                    }
+
+                                                    // Profile ceiling segments
+                                                    Repeater {
+                                                        model: backend.profiles
+                                                        delegate: Rectangle {
+                                                            id: capSeg
+                                                            required property var modelData
+                                                            readonly property string modeVal: "profile:" + modelData.id
+                                                            readonly property bool active: backend.hostMode === modeVal
+
+                                                            radius: Math.min(4, theme.radius)
+                                                            implicitWidth: capRow.implicitWidth + 22
+                                                            implicitHeight: 32
+                                                            color: active
+                                                                ? Qt.rgba(win.colorWarn.r, win.colorWarn.g, win.colorWarn.b, theme.light ? 0.16 : 0.20)
+                                                                : (capMouse.containsMouse ? win.surfaceHover : "transparent")
+                                                            Behavior on color { ColorAnimation { duration: 110 } }
+
+                                                            RowLayout {
+                                                                id: capRow
+                                                                anchors.centerIn: parent
+                                                                spacing: 6
+                                                                Label {
+                                                                    textFormat: Text.PlainText
+                                                                    text: "󰒃"
+                                                                    font.pixelSize: 11
+                                                                    color: capSeg.active ? win.colorWarn : win.textTertiary
+                                                                }
+                                                                Label {
+                                                                    textFormat: Text.PlainText
+                                                                    text: qsTr("Cap: %1").arg(capSeg.modelData.label)
+                                                                    font.pixelSize: 12
+                                                                    font.weight: capSeg.active ? Font.DemiBold : Font.Medium
+                                                                    color: capSeg.active ? win.colorWarn : win.brightFg
+                                                                }
+                                                            }
+
+                                                            MouseArea {
+                                                                id: capMouse
+                                                                anchors.fill: parent
+                                                                hoverEnabled: true
+                                                                cursorShape: Qt.PointingHandCursor
+                                                                onClicked: backend.setHostMode(capSeg.modeVal)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
-                                    ]
 
-                                    // Segmented mode bar (clean horizontal strip, wraps gracefully on narrow widths)
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        implicitHeight: modeFlow.implicitHeight + 8
-                                        radius: theme.radius
-                                        color: win.surfaceElevated
-                                        border.width: 1
-                                        border.color: win.hairlineSubtle
+                                        // 3 Tight, Baseline-Aligned Telemetry Tiles (108px equal height)
+                                        GridLayout {
+                                            Layout.fillWidth: true
+                                            columns: 3
+                                            columnSpacing: 14
+                                            rowSpacing: 14
 
-                                        Flow {
-                                            id: modeFlow
-                                            anchors.left: parent.left
-                                            anchors.right: parent.right
-                                            anchors.top: parent.top
-                                            anchors.margins: 4
-                                            spacing: 4
-
-                                            // Normal segment
+                                            // Tile 1: Bridge Service
                                             Rectangle {
-                                                id: normSeg
-                                                readonly property bool active: backend.hostMode === "normal"
-                                                radius: Math.min(4, theme.radius)
-                                                implicitWidth: normRow.implicitWidth + 20
-                                                implicitHeight: 32
-                                                color: active
-                                                    ? Qt.rgba(win.colorOk.r, win.colorOk.g, win.colorOk.b, theme.light ? 0.16 : 0.20)
-                                                    : (normMouse.containsMouse ? Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.06) : "transparent")
-                                                border.width: active ? 1 : 0
-                                                border.color: Qt.rgba(win.colorOk.r, win.colorOk.g, win.colorOk.b, 0.36)
-                                                Behavior on color { ColorAnimation { duration: 110 } }
+                                                Layout.fillWidth: true
+                                                Layout.preferredWidth: 1
+                                                implicitHeight: 108
+                                                radius: theme.radius
+                                                color: win.surfaceCard
+                                                border.width: 1
+                                                border.color: win.hairline
 
-                                                RowLayout {
-                                                    id: normRow
-                                                    anchors.centerIn: parent
-                                                    spacing: 6
-                                                    Rectangle {
-                                                        visible: normSeg.active
-                                                        implicitWidth: 6
-                                                        implicitHeight: 6
-                                                        radius: 3
-                                                        color: win.colorOk
-                                                    }
-                                                    Label {
-                                                        textFormat: Text.PlainText
-                                                        text: qsTr("Normal")
-                                                        font.pixelSize: 12
-                                                        font.weight: normSeg.active ? Font.DemiBold : Font.Medium
-                                                        color: normSeg.active ? win.colorOk : theme.foreground
-                                                    }
-                                                }
-
-                                                MouseArea {
-                                                    id: normMouse
+                                                ColumnLayout {
                                                     anchors.fill: parent
-                                                    hoverEnabled: true
-                                                    cursorShape: Qt.PointingHandCursor
-                                                    onClicked: backend.setHostMode("normal")
-                                                }
-                                            }
-
-                                            // Paused segment (semantic red/danger when active — never neon green!)
-                                            Rectangle {
-                                                id: pauseSeg
-                                                readonly property bool active: win.isPaused
-                                                radius: Math.min(4, theme.radius)
-                                                implicitWidth: pauseRow.implicitWidth + 20
-                                                implicitHeight: 32
-                                                color: active
-                                                    ? Qt.rgba(win.colorDanger.r, win.colorDanger.g, win.colorDanger.b, theme.light ? 0.15 : 0.20)
-                                                    : (pauseMouse.containsMouse ? Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.06) : "transparent")
-                                                border.width: active ? 1 : 0
-                                                border.color: Qt.rgba(win.colorDanger.r, win.colorDanger.g, win.colorDanger.b, 0.38)
-                                                Behavior on color { ColorAnimation { duration: 110 } }
-
-                                                RowLayout {
-                                                    id: pauseRow
-                                                    anchors.centerIn: parent
-                                                    spacing: 6
-                                                    Rectangle {
-                                                        visible: pauseSeg.active
-                                                        implicitWidth: 6
-                                                        implicitHeight: 6
-                                                        radius: 3
-                                                        color: win.colorDanger
-                                                    }
-                                                    Label {
-                                                        textFormat: Text.PlainText
-                                                        text: qsTr("Paused")
-                                                        font.pixelSize: 12
-                                                        font.weight: pauseSeg.active ? Font.DemiBold : Font.Medium
-                                                        color: pauseSeg.active ? win.colorDanger : theme.foreground
-                                                    }
-                                                }
-
-                                                MouseArea {
-                                                    id: pauseMouse
-                                                    anchors.fill: parent
-                                                    hoverEnabled: true
-                                                    cursorShape: Qt.PointingHandCursor
-                                                    onClicked: backend.setHostMode("paused")
-                                                }
-                                            }
-
-                                            // Profile ceiling segments
-                                            Repeater {
-                                                model: backend.profiles
-                                                delegate: Rectangle {
-                                                    id: capSeg
-                                                    required property var modelData
-                                                    readonly property string modeVal: "profile:" + modelData.id
-                                                    readonly property bool active: backend.hostMode === modeVal
-
-                                                    radius: Math.min(4, theme.radius)
-                                                    implicitWidth: capRow.implicitWidth + 20
-                                                    implicitHeight: 32
-                                                    color: active
-                                                        ? Qt.rgba(win.colorWarn.r, win.colorWarn.g, win.colorWarn.b, theme.light ? 0.16 : 0.20)
-                                                        : (capMouse.containsMouse ? Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.06) : "transparent")
-                                                    border.width: active ? 1 : 0
-                                                    border.color: Qt.rgba(win.colorWarn.r, win.colorWarn.g, win.colorWarn.b, 0.38)
-                                                    Behavior on color { ColorAnimation { duration: 110 } }
+                                                    anchors.margins: 16
+                                                    spacing: 8
 
                                                     RowLayout {
-                                                        id: capRow
-                                                        anchors.centerIn: parent
-                                                        spacing: 6
+                                                        Layout.fillWidth: true
+                                                        spacing: 8
                                                         Label {
+                                                            Layout.fillWidth: true
+                                                            Layout.minimumWidth: 0
                                                             textFormat: Text.PlainText
-                                                            text: "󰒃"
-                                                            font.pixelSize: 11
-                                                            color: capSeg.active ? win.colorWarn : win.textTertiary
-                                                        }
-                                                        Label {
-                                                            textFormat: Text.PlainText
-                                                            text: qsTr("Cap: %1").arg(capSeg.modelData.label)
+                                                            text: qsTr("Bridge Service")
                                                             font.pixelSize: 12
-                                                            font.weight: capSeg.active ? Font.DemiBold : Font.Medium
-                                                            color: capSeg.active ? win.colorWarn : theme.foreground
+                                                            font.weight: Font.Medium
+                                                            color: win.textSecondary
+                                                            elide: Text.ElideRight
+                                                        }
+                                                        StatusPill {
+                                                            text: backend.daemonActive ? qsTr("Active") : qsTr("Stopped")
+                                                            tone: backend.daemonActive ? "ok" : "neutral"
+                                                            showDot: true
                                                         }
                                                     }
 
-                                                    MouseArea {
-                                                        id: capMouse
+                                                    Item { Layout.fillHeight: true }
+
+                                                    RowLayout {
+                                                        Layout.fillWidth: true
+                                                        spacing: 8
+
+                                                        Label {
+                                                            Layout.fillWidth: true
+                                                            textFormat: Text.PlainText
+                                                            text: backend.daemonActive ? qsTr("Running") : qsTr("Idle")
+                                                            font.pixelSize: 20
+                                                            font.weight: Font.DemiBold
+                                                            color: win.brightFg
+                                                            elide: Text.ElideRight
+                                                        }
+
+                                                        ActionButton {
+                                                            compact: true
+                                                            variant: backend.daemonActive ? "secondary" : "subtle"
+                                                            text: backend.daemonActive ? qsTr("Restart") : qsTr("Start")
+                                                            onClicked: backend.controlDaemon(backend.daemonActive ? "restart" : "start")
+                                                        }
+
+                                                        ActionButton {
+                                                            visible: backend.daemonActive
+                                                            compact: true
+                                                            variant: "danger"
+                                                            text: qsTr("Stop")
+                                                            onClicked: backend.controlDaemon("stop")
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // Tile 2: Paired Radios
+                                            Rectangle {
+                                                Layout.fillWidth: true
+                                                Layout.preferredWidth: 1
+                                                implicitHeight: 108
+                                                radius: theme.radius
+                                                color: win.surfaceCard
+                                                border.width: 1
+                                                border.color: win.hairline
+
+                                                ColumnLayout {
+                                                    anchors.fill: parent
+                                                    anchors.margins: 16
+                                                    spacing: 8
+
+                                                    RowLayout {
+                                                        Layout.fillWidth: true
+                                                        spacing: 8
+                                                        Label {
+                                                            Layout.fillWidth: true
+                                                            Layout.minimumWidth: 0
+                                                            textFormat: Text.PlainText
+                                                            text: qsTr("Paired Radios")
+                                                            font.pixelSize: 12
+                                                            font.weight: Font.Medium
+                                                            color: win.textSecondary
+                                                            elide: Text.ElideRight
+                                                        }
+                                                        StatusPill {
+                                                            visible: backend.liveRadioText.length > 0
+                                                            text: backend.liveRadioOk ? qsTr("Online") : qsTr("Offline")
+                                                            tone: backend.liveRadioOk ? "ok" : "danger"
+                                                            showDot: true
+                                                        }
+                                                    }
+
+                                                    Item { Layout.fillHeight: true }
+
+                                                    RowLayout {
+                                                        Layout.fillWidth: true
+                                                        spacing: 10
+
+                                                        Label {
+                                                            textFormat: Text.PlainText
+                                                            text: String(backend.devices.length)
+                                                            font.pixelSize: 24
+                                                            font.weight: Font.Bold
+                                                            color: win.brightFg
+                                                        }
+
+                                                        Label {
+                                                            Layout.fillWidth: true
+                                                            Layout.alignment: Qt.AlignBaseline
+                                                            horizontalAlignment: Text.AlignRight
+                                                            elide: Text.ElideRight
+                                                            font.pixelSize: 11
+                                                            font.family: "monospace"
+                                                            textFormat: Text.PlainText
+                                                            color: win.textSecondary
+                                                            text: backend.liveRadioText.length > 0 ? backend.liveRadioText : backend.radioUrl
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // Tile 3: Allowlist & Profiles
+                                            Rectangle {
+                                                Layout.fillWidth: true
+                                                Layout.preferredWidth: 1
+                                                implicitHeight: 108
+                                                radius: theme.radius
+                                                color: win.surfaceCard
+                                                border.width: 1
+                                                border.color: win.hairline
+
+                                                ColumnLayout {
+                                                    anchors.fill: parent
+                                                    anchors.margins: 16
+                                                    spacing: 8
+
+                                                    RowLayout {
+                                                        Layout.fillWidth: true
+                                                        spacing: 8
+                                                        Label {
+                                                            Layout.fillWidth: true
+                                                            Layout.minimumWidth: 0
+                                                            textFormat: Text.PlainText
+                                                            text: qsTr("Apps & Commands")
+                                                            font.pixelSize: 12
+                                                            font.weight: Font.Medium
+                                                            color: win.textSecondary
+                                                            elide: Text.ElideRight
+                                                        }
+                                                        StatusPill {
+                                                            text: backend.modcEnabled ? "+ MODC" : "Omarchy"
+                                                            tone: "neutral"
+                                                        }
+                                                    }
+
+                                                    Item { Layout.fillHeight: true }
+
+                                                    RowLayout {
+                                                        Layout.fillWidth: true
+                                                        spacing: 10
+
+                                                        Label {
+                                                            textFormat: Text.PlainText
+                                                            text: String(backend.tasks.length)
+                                                            font.pixelSize: 24
+                                                            font.weight: Font.Bold
+                                                            color: win.brightFg
+                                                        }
+
+                                                        Label {
+                                                            Layout.fillWidth: true
+                                                            Layout.alignment: Qt.AlignBaseline
+                                                            horizontalAlignment: Text.AlignRight
+                                                            elide: Text.ElideRight
+                                                            font.pixelSize: 11
+                                                            textFormat: Text.PlainText
+                                                            color: win.textSecondary
+                                                            text: backend.modcEnabled && backend.liveModcText.length > 0
+                                                                ? backend.liveModcText
+                                                                : qsTr("%1 profiles configured").arg(backend.profiles.length)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Recent Activity (clean borderless hairline rows)
+                                        SectionCard {
+                                            Layout.fillWidth: true
+                                            title: qsTr("Recent Activity")
+                                            subtitle: qsTr("Latest authenticated and blocked commands received over LoRa.")
+                                            contentSpacing: 4
+
+                                            headerActions: [
+                                                ActionButton {
+                                                    variant: "secondary"
+                                                    compact: true
+                                                    text: qsTr("Full Log")
+                                                    onClicked: win.currentTab = 4
+                                                }
+                                            ]
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                Layout.topMargin: 6
+                                                Layout.bottomMargin: 4
+                                                visible: backend.auditEntries.length === 0
+                                                textFormat: Text.PlainText
+                                                text: qsTr("No LoRa commands recorded yet. Commands from paired radios appear here in real time.")
+                                                font.pixelSize: 12
+                                                color: win.textSecondary
+                                                wrapMode: Text.Wrap
+                                            }
+
+                                            Repeater {
+                                                model: backend.auditEntries.slice(0, 6)
+                                                delegate: Item {
+                                                    required property int index
+                                                    required property var modelData
+                                                    Layout.fillWidth: true
+                                                    implicitHeight: 38
+
+                                                    Rectangle {
+                                                        visible: index > 0
+                                                        anchors.top: parent.top
+                                                        anchors.left: parent.left
+                                                        anchors.right: parent.right
+                                                        height: 1
+                                                        color: win.hairlineSubtle
+                                                    }
+
+                                                    RowLayout {
                                                         anchors.fill: parent
-                                                        hoverEnabled: true
-                                                        cursorShape: Qt.PointingHandCursor
-                                                        onClicked: backend.setHostMode(capSeg.modeVal)
+                                                        spacing: 12
+
+                                                        StatusPill {
+                                                            text: modelData.outcome || "-"
+                                                            tone: win.outcomeTone(modelData.outcome)
+                                                            showDot: true
+                                                        }
+
+                                                        Label {
+                                                            textFormat: Text.PlainText
+                                                            text: modelData.peer || "-"
+                                                            font.pixelSize: 12
+                                                            font.family: "monospace"
+                                                            color: win.textSecondary
+                                                            Layout.preferredWidth: 94
+                                                            elide: Text.ElideRight
+                                                        }
+
+                                                        Label {
+                                                            Layout.fillWidth: true
+                                                            textFormat: Text.PlainText
+                                                            text: modelData.detail || ""
+                                                            font.pixelSize: 12
+                                                            color: win.brightFg
+                                                            elide: Text.ElideRight
+                                                        }
+
+                                                        Label {
+                                                            textFormat: Text.PlainText
+                                                            text: (modelData.ts || "").slice(11, 19)
+                                                            font.pixelSize: 11
+                                                            font.family: "monospace"
+                                                            color: win.textTertiary
+                                                        }
                                                     }
                                                 }
                                             }
                                         }
                                     }
-                                }
-
-                                // Bento Summary Metric Cards (3 equal-height cards)
-                                GridLayout {
-                                    Layout.fillWidth: true
-                                    columns: 3
-                                    columnSpacing: 14
-                                    rowSpacing: 14
-
-                                    // Card 1: Bridge Service
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        Layout.preferredWidth: 1
-                                        implicitHeight: 138
-                                        radius: theme.radius
-                                        color: win.surfaceCard
-                                        border.width: 1
-                                        border.color: win.hairline
-
-                                        ColumnLayout {
-                                            anchors.fill: parent
-                                            anchors.margins: 16
-                                            spacing: 8
-
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                spacing: 8
-                                                Label {
-                                                    Layout.fillWidth: true
-                                                    Layout.minimumWidth: 0
-                                                    textFormat: Text.PlainText
-                                                    text: qsTr("Bridge Service")
-                                                    font.pixelSize: 12
-                                                    font.weight: Font.Medium
-                                                    color: win.textSecondary
-                                                    elide: Text.ElideRight
-                                                }
-                                                StatusPill {
-                                                    text: backend.daemonActive ? qsTr("Active") : qsTr("Stopped")
-                                                    tone: backend.daemonActive ? "ok" : "neutral"
-                                                    showDot: true
-                                                }
-                                            }
-
-                                            Label {
-                                                Layout.fillWidth: true
-                                                textFormat: Text.PlainText
-                                                text: backend.daemonActive ? qsTr("Running") : qsTr("Idle")
-                                                font.pixelSize: 22
-                                                font.weight: Font.DemiBold
-                                                color: theme.foreground
-                                            }
-
-                                            Item { Layout.fillHeight: true }
-
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                spacing: 8
-                                                ActionButton {
-                                                    compact: true
-                                                    variant: backend.daemonActive ? "secondary" : "subtle"
-                                                    text: backend.daemonActive ? qsTr("Restart") : qsTr("Start")
-                                                    onClicked: backend.controlDaemon(backend.daemonActive ? "restart" : "start")
-                                                }
-                                                ActionButton {
-                                                    visible: backend.daemonActive
-                                                    compact: true
-                                                    variant: "danger"
-                                                    text: qsTr("Stop")
-                                                    onClicked: backend.controlDaemon("stop")
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // Card 2: Paired Radios
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        Layout.preferredWidth: 1
-                                        implicitHeight: 138
-                                        radius: theme.radius
-                                        color: win.surfaceCard
-                                        border.width: 1
-                                        border.color: win.hairline
-
-                                        ColumnLayout {
-                                            anchors.fill: parent
-                                            anchors.margins: 16
-                                            spacing: 6
-
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                spacing: 8
-                                                Label {
-                                                    Layout.fillWidth: true
-                                                    Layout.minimumWidth: 0
-                                                    textFormat: Text.PlainText
-                                                    text: qsTr("Paired Radios")
-                                                    font.pixelSize: 12
-                                                    font.weight: Font.Medium
-                                                    color: win.textSecondary
-                                                    elide: Text.ElideRight
-                                                }
-                                                StatusPill {
-                                                    visible: backend.liveRadioText.length > 0
-                                                    text: backend.liveRadioOk ? qsTr("Online") : qsTr("Offline")
-                                                    tone: backend.liveRadioOk ? "ok" : "danger"
-                                                    showDot: true
-                                                }
-                                            }
-
-                                            Label {
-                                                textFormat: Text.PlainText
-                                                text: String(backend.devices.length)
-                                                font.pixelSize: 28
-                                                font.weight: Font.Bold
-                                                color: theme.foreground
-                                            }
-
-                                            Item { Layout.fillHeight: true }
-
-                                            Label {
-                                                Layout.fillWidth: true
-                                                elide: Text.ElideRight
-                                                font.pixelSize: 11
-                                                font.family: "monospace"
-                                                textFormat: Text.PlainText
-                                                color: win.textSecondary
-                                                text: backend.liveRadioText.length > 0 ? backend.liveRadioText : backend.radioUrl
-                                            }
-                                        }
-                                    }
-
-                                    // Card 3: Allowlisted Apps & Commands
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        Layout.preferredWidth: 1
-                                        implicitHeight: 138
-                                        radius: theme.radius
-                                        color: win.surfaceCard
-                                        border.width: 1
-                                        border.color: win.hairline
-
-                                        ColumnLayout {
-                                            anchors.fill: parent
-                                            anchors.margins: 16
-                                            spacing: 6
-
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                spacing: 8
-                                                Label {
-                                                    Layout.fillWidth: true
-                                                    Layout.minimumWidth: 0
-                                                    textFormat: Text.PlainText
-                                                    text: qsTr("Apps & Commands")
-                                                    font.pixelSize: 12
-                                                    font.weight: Font.Medium
-                                                    color: win.textSecondary
-                                                    elide: Text.ElideRight
-                                                }
-                                                StatusPill {
-                                                    text: backend.modcEnabled ? "+ MODC" : "Omarchy"
-                                                    tone: "neutral"
-                                                }
-                                            }
-
-                                            Label {
-                                                textFormat: Text.PlainText
-                                                text: String(backend.tasks.length)
-                                                font.pixelSize: 28
-                                                font.weight: Font.Bold
-                                                color: theme.foreground
-                                            }
-
-                                            Item { Layout.fillHeight: true }
-
-                                            Label {
-                                                Layout.fillWidth: true
-                                                elide: Text.ElideRight
-                                                font.pixelSize: 11
-                                                textFormat: Text.PlainText
-                                                color: win.textSecondary
-                                                text: backend.modcEnabled && backend.liveModcText.length > 0
-                                                    ? backend.liveModcText
-                                                    : qsTr("%1 profiles configured").arg(backend.profiles.length)
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Recent Activity Card
-                                SectionCard {
-                                    Layout.fillWidth: true
-                                    title: qsTr("Recent Activity")
-                                    subtitle: qsTr("Latest authenticated and blocked commands received over LoRa.")
-                                    contentSpacing: 6
-
-                                    headerActions: [
-                                        ActionButton {
-                                            variant: "ghost"
-                                            compact: true
-                                            text: qsTr("Full Log")
-                                            onClicked: win.currentTab = 4
-                                        }
-                                    ]
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        Layout.topMargin: 6
-                                        Layout.bottomMargin: 6
-                                        visible: backend.auditEntries.length === 0
-                                        textFormat: Text.PlainText
-                                        text: qsTr("No LoRa commands recorded yet. Commands from paired radios appear here in real time.")
-                                        font.pixelSize: 12
-                                        color: win.textSecondary
-                                        wrapMode: Text.Wrap
-                                    }
-
-                                    Repeater {
-                                        model: backend.auditEntries.slice(0, 6)
-                                        delegate: Item {
-                                            required property int index
-                                            required property var modelData
-                                            Layout.fillWidth: true
-                                            implicitHeight: 38
-
-                                            Rectangle {
-                                                visible: index > 0
-                                                anchors.top: parent.top
-                                                anchors.left: parent.left
-                                                anchors.right: parent.right
-                                                height: 1
-                                                color: win.hairlineSubtle
-                                            }
-
-                                            RowLayout {
-                                                anchors.fill: parent
-                                                spacing: 12
-
-                                                StatusPill {
-                                                    text: modelData.outcome || "-"
-                                                    tone: win.outcomeTone(modelData.outcome)
-                                                    showDot: true
-                                                }
-
-                                                Label {
-                                                    textFormat: Text.PlainText
-                                                    text: modelData.peer || "-"
-                                                    font.pixelSize: 12
-                                                    font.family: "monospace"
-                                                    color: win.textSecondary
-                                                    Layout.preferredWidth: 96
-                                                    elide: Text.ElideRight
-                                                }
-
-                                                Label {
-                                                    Layout.fillWidth: true
-                                                    textFormat: Text.PlainText
-                                                    text: modelData.detail || ""
-                                                    font.pixelSize: 12
-                                                    color: theme.foreground
-                                                    elide: Text.ElideRight
-                                                }
-
-                                                Label {
-                                                    textFormat: Text.PlainText
-                                                    text: (modelData.ts || "").slice(11, 19)
-                                                    font.pixelSize: 11
-                                                    font.family: "monospace"
-                                                    color: win.textTertiary
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
                                 }
                             }
                         }
                     }
 
                     // =========================================================================
-                    // PAGE 1: PROFILES (SKILL & CAPABILITY SETS)
+                    // PAGE 1: PROFILES (Master-Detail with Bespoke Inputs & SlimSwitches)
                     // =========================================================================
                     Item {
                         RowLayout {
                             anchors.fill: parent
                             spacing: 0
 
-                            // Left Profile Master List
+                            // Left Profile Master Rail
                             Rectangle {
-                                Layout.preferredWidth: 248
+                                Layout.preferredWidth: 232
                                 Layout.fillHeight: true
-                                color: Qt.tint(win.bg, Qt.rgba(win.fg.r, win.fg.g, win.fg.b, theme.light ? 0.015 : 0.02))
+                                color: Qt.tint(win.bg, Qt.rgba(win.fg.r, win.fg.g, win.fg.b, theme.light ? 0.015 : 0.015))
 
                                 Rectangle {
                                     anchors.top: parent.top
@@ -1246,32 +1290,52 @@ ApplicationWindow {
 
                                 ColumnLayout {
                                     anchors.fill: parent
-                                    anchors.margins: 18
-                                    spacing: 12
+                                    spacing: 0
 
-                                    RowLayout {
+                                    // Aligned 76px master header
+                                    Item {
                                         Layout.fillWidth: true
-                                        Label {
-                                            Layout.fillWidth: true
-                                            textFormat: Text.PlainText
-                                            text: qsTr("Profiles")
-                                            font.pixelSize: 16
-                                            font.weight: Font.DemiBold
-                                            color: theme.foreground
+                                        implicitHeight: 76
+
+                                        Rectangle {
+                                            anchors.bottom: parent.bottom
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            height: 1
+                                            color: win.hairlineSubtle
                                         }
-                                        ActionButton {
-                                            variant: "subtle"
-                                            compact: true
-                                            text: qsTr("New")
-                                            onClicked: newProfileDialog.open()
+
+                                        RowLayout {
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 18
+                                            anchors.rightMargin: 14
+                                            spacing: 8
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                textFormat: Text.PlainText
+                                                text: qsTr("Profiles")
+                                                font.pixelSize: 16
+                                                font.weight: Font.DemiBold
+                                                color: win.brightFg
+                                            }
+
+                                            ActionButton {
+                                                variant: "subtle"
+                                                compact: true
+                                                leadingGlyph: "+"
+                                                text: qsTr("New")
+                                                onClicked: newProfileDialog.open()
+                                            }
                                         }
                                     }
 
                                     ListView {
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
+                                        Layout.margins: 10
                                         clip: true
-                                        spacing: 4
+                                        spacing: 3
                                         model: backend.profiles
                                         delegate: Rectangle {
                                             id: profItem
@@ -1281,21 +1345,19 @@ ApplicationWindow {
                                             readonly property int capCount: (modelData.capabilities || []).length
 
                                             width: ListView.view.width
-                                            height: 60
+                                            height: 56
                                             radius: Math.min(4, theme.radius)
                                             color: selected
-                                                ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.13 : 0.15)
-                                                : (profMouse.containsMouse ? Qt.rgba(win.fg.r, win.fg.g, win.fg.b, 0.055) : "transparent")
+                                                ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.12 : 0.14)
+                                                : (profMouse.containsMouse ? win.surfaceHover : "transparent")
                                             Behavior on color { ColorAnimation { duration: 110 } }
 
                                             Rectangle {
                                                 visible: profItem.selected
                                                 anchors.left: parent.left
-                                                anchors.leftMargin: 2
                                                 anchors.verticalCenter: parent.verticalCenter
-                                                width: 3
-                                                height: 24
-                                                radius: 1.5
+                                                width: 2
+                                                height: 22
                                                 color: theme.accent
                                             }
 
@@ -1313,7 +1375,7 @@ ApplicationWindow {
                                                     text: profItem.modelData.label || profItem.modelData.id
                                                     font.pixelSize: 13
                                                     font.weight: profItem.selected ? Font.DemiBold : Font.Medium
-                                                    color: theme.foreground
+                                                    color: profItem.selected ? win.brightFg : win.textBody
                                                     elide: Text.ElideRight
                                                 }
 
@@ -1339,16 +1401,16 @@ ApplicationWindow {
                                 }
                             }
 
-                            // Right Profile Detail Editor (sticky header + scrollable cards)
+                            // Right Profile Detail Pane
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 spacing: 0
 
-                                // Sticky header bar
+                                // Aligned 76px detail header
                                 Item {
                                     Layout.fillWidth: true
-                                    implicitHeight: 74
+                                    implicitHeight: 76
 
                                     Rectangle {
                                         anchors.bottom: parent.bottom
@@ -1369,9 +1431,9 @@ ApplicationWindow {
                                             text: win.editProfileLabel.length > 0
                                                 ? win.editProfileLabel
                                                 : (win.editProfileId.length > 0 ? win.editProfileId : qsTr("Select a profile"))
-                                            font.pixelSize: 20
+                                            font.pixelSize: 19
                                             font.weight: Font.DemiBold
-                                            color: theme.foreground
+                                            color: win.brightFg
                                             elide: Text.ElideRight
                                         }
 
@@ -1416,186 +1478,180 @@ ApplicationWindow {
                                             anchors.top: parent.top
                                             anchors.leftMargin: 28
                                             anchors.rightMargin: 28
-                                            anchors.topMargin: 20
+                                            anchors.topMargin: 22
                                             spacing: 16
 
-                                        // Card 1: Identity
-                                        SectionCard {
-                                            Layout.fillWidth: true
-                                            title: qsTr("Profile Identity")
-
-                                            RowLayout {
+                                            // Card 1: Profile Identity
+                                            SectionCard {
                                                 Layout.fillWidth: true
-                                                spacing: 14
+                                                title: qsTr("Profile Identity")
 
-                                                TextField {
-                                                    id: profileLabelField
+                                                RowLayout {
                                                     Layout.fillWidth: true
-                                                    Layout.preferredWidth: 1
-                                                    placeholderText: qsTr("Display Label")
-                                                    text: win.editProfileLabel
-                                                    onTextEdited: win.editProfileLabel = text
-                                                    onTextChanged: if (!activeFocus) cursorPosition = 0
-                                                    onWidthChanged: if (!activeFocus) cursorPosition = 0
-                                                }
+                                                    spacing: 14
 
-                                                TextField {
-                                                    id: profileDescField
-                                                    Layout.fillWidth: true
-                                                    Layout.preferredWidth: 2
-                                                    placeholderText: qsTr("Description")
-                                                    text: win.editProfileDesc
-                                                    onTextEdited: win.editProfileDesc = text
-                                                    onTextChanged: if (!activeFocus) cursorPosition = 0
-                                                    onWidthChanged: if (!activeFocus) cursorPosition = 0
-                                                }
-                                            }
-                                        }
+                                                    InputField {
+                                                        id: profileLabelField
+                                                        Layout.fillWidth: true
+                                                        Layout.preferredWidth: 1
+                                                        label: qsTr("Display Label")
+                                                        placeholderText: qsTr("e.g. Home Admin")
+                                                        text: win.editProfileLabel
+                                                        onTextEdited: function(t) { win.editProfileLabel = t }
+                                                    }
 
-                                        // Card 2: Omarchy Desktop Skills
-                                        SectionCard {
-                                            Layout.fillWidth: true
-                                            title: qsTr("Omarchy Desktop Skills")
-                                            subtitle: qsTr("Choose which desktop capabilities radios using this profile are allowed to run.")
-                                            contentSpacing: 0
-
-                                            Repeater {
-                                                model: backend.omarchyCapabilities
-                                                delegate: ToggleRow {
-                                                    required property int index
-                                                    required property string modelData
-                                                    Layout.fillWidth: true
-                                                    showDivider: index > 0
-                                                    title: win.capabilityTitle(modelData)
-                                                    subtitle: win.capabilitySubtitle(modelData)
-                                                    badgeText: modelData === "omarchy:power" ? qsTr("High privilege") : ""
-                                                    badgeTone: "warn"
-                                                    checked: win.editCaps.indexOf(modelData) >= 0
-                                                    onToggled: win.toggleCapability(modelData)
+                                                    InputField {
+                                                        id: profileDescField
+                                                        Layout.fillWidth: true
+                                                        Layout.preferredWidth: 2
+                                                        label: qsTr("Description")
+                                                        placeholderText: qsTr("Short summary of what this profile allows")
+                                                        text: win.editProfileDesc
+                                                        onTextEdited: function(t) { win.editProfileDesc = t }
+                                                    }
                                                 }
                                             }
-                                        }
 
-                                        // Card 3: Allowed Commands & Desktop Apps
-                                        SectionCard {
-                                            Layout.fillWidth: true
-                                            title: qsTr("Allowed Commands & Desktop Apps")
-                                            subtitle: qsTr("Restrict which entries from your allowlist this profile can invoke.")
-                                            contentSpacing: 8
-
-                                            ToggleRow {
+                                            // Card 2: Omarchy Desktop Skills
+                                            SectionCard {
                                                 Layout.fillWidth: true
-                                                title: qsTr("Allow all registered tasks & apps (*)")
-                                                subtitle: qsTr("Automatically permits any app or command in your allowlist.")
-                                                checked: win.editAllTasksWildcard
-                                                onToggled: function(next) { win.editAllTasksWildcard = next }
-                                            }
-
-                                            Flow {
-                                                Layout.fillWidth: true
-                                                visible: !win.editAllTasksWildcard
-                                                spacing: 8
+                                                title: qsTr("Omarchy Desktop Skills")
+                                                subtitle: qsTr("Choose which desktop capabilities radios using this profile are allowed to run.")
+                                                contentSpacing: 0
 
                                                 Repeater {
-                                                    model: backend.tasks
-                                                    delegate: Rectangle {
-                                                        id: taskChip
-                                                        required property var modelData
-                                                        readonly property bool picked: win.editAllowedTasks.indexOf(modelData.name) >= 0
-                                                        radius: Math.min(4, theme.radius)
-                                                        implicitWidth: chipRow.implicitWidth + 20
-                                                        implicitHeight: 30
-                                                        color: picked
-                                                            ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.14 : 0.18)
-                                                            : win.surfaceElevated
-                                                        border.width: 1
-                                                        border.color: picked
-                                                            ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.36)
-                                                            : win.hairline
-                                                        Behavior on color { ColorAnimation { duration: 110 } }
+                                                    model: backend.omarchyCapabilities
+                                                    delegate: ToggleRow {
+                                                        required property int index
+                                                        required property string modelData
+                                                        Layout.fillWidth: true
+                                                        showDivider: index > 0
+                                                        title: win.capabilityTitle(modelData)
+                                                        subtitle: win.capabilitySubtitle(modelData)
+                                                        badgeText: modelData === "omarchy:power" ? qsTr("High privilege") : ""
+                                                        badgeTone: "warn"
+                                                        checked: win.editCaps.indexOf(modelData) >= 0
+                                                        onToggled: win.toggleCapability(modelData)
+                                                    }
+                                                }
+                                            }
 
-                                                        RowLayout {
-                                                            id: chipRow
-                                                            anchors.centerIn: parent
-                                                            spacing: 6
-                                                            Label {
-                                                                visible: taskChip.picked
-                                                                textFormat: Text.PlainText
-                                                                text: "✓"
-                                                                font.pixelSize: 11
-                                                                font.bold: true
-                                                                color: theme.accent
-                                                            }
-                                                            Label {
-                                                                textFormat: Text.PlainText
-                                                                text: taskChip.modelData.name
-                                                                font.pixelSize: 12
-                                                                font.weight: taskChip.picked ? Font.DemiBold : Font.Normal
-                                                                color: taskChip.picked ? theme.accent : theme.foreground
-                                                            }
-                                                        }
+                                            // Card 3: Allowed Commands & Apps
+                                            SectionCard {
+                                                Layout.fillWidth: true
+                                                title: qsTr("Allowed Commands & Desktop Apps")
+                                                subtitle: qsTr("Restrict which entries from your allowlist this profile can invoke.")
+                                                contentSpacing: 8
 
-                                                        MouseArea {
-                                                            anchors.fill: parent
-                                                            cursorShape: Qt.PointingHandCursor
-                                                            onClicked: win.toggleAllowedTask(taskChip.modelData.name)
+                                                ToggleRow {
+                                                    Layout.fillWidth: true
+                                                    title: qsTr("Allow all registered tasks & apps (*)")
+                                                    subtitle: qsTr("Automatically permits any app or command in your allowlist.")
+                                                    checked: win.editAllTasksWildcard
+                                                    onToggled: function(next) { win.editAllTasksWildcard = next }
+                                                }
+
+                                                Flow {
+                                                    Layout.fillWidth: true
+                                                    visible: !win.editAllTasksWildcard
+                                                    spacing: 8
+
+                                                    Repeater {
+                                                        model: backend.tasks
+                                                        delegate: Rectangle {
+                                                            id: taskChip
+                                                            required property var modelData
+                                                            readonly property bool picked: win.editAllowedTasks.indexOf(modelData.name) >= 0
+                                                            radius: Math.min(4, theme.radius)
+                                                            implicitWidth: chipRow.implicitWidth + 20
+                                                            implicitHeight: 30
+                                                            color: picked
+                                                                ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.14 : 0.18)
+                                                                : win.surfaceTrack
+                                                            Behavior on color { ColorAnimation { duration: 110 } }
+
+                                                            RowLayout {
+                                                                id: chipRow
+                                                                anchors.centerIn: parent
+                                                                spacing: 6
+                                                                Label {
+                                                                    visible: taskChip.picked
+                                                                    textFormat: Text.PlainText
+                                                                    text: "✓"
+                                                                    font.pixelSize: 11
+                                                                    font.bold: true
+                                                                    color: theme.accent
+                                                                }
+                                                                Label {
+                                                                    textFormat: Text.PlainText
+                                                                    text: taskChip.modelData.name
+                                                                    font.pixelSize: 12
+                                                                    font.weight: taskChip.picked ? Font.DemiBold : Font.Normal
+                                                                    color: taskChip.picked ? theme.accent : win.brightFg
+                                                                }
+                                                            }
+
+                                                            MouseArea {
+                                                                anchors.fill: parent
+                                                                cursorShape: Qt.PointingHandCursor
+                                                                onClicked: win.toggleAllowedTask(taskChip.modelData.name)
+                                                            }
                                                         }
                                                     }
                                                 }
                                             }
-                                        }
 
-                                        // Card 4: MODC Server Skills (only when MODC enabled)
-                                        SectionCard {
-                                            Layout.fillWidth: true
-                                            visible: backend.modcEnabled
-                                            title: qsTr("MODC Server Skills")
-                                            subtitle: qsTr("Permissions and scoped targets for My Own Data Center services.")
-                                            contentSpacing: 0
-
-                                            Repeater {
-                                                model: backend.modcCapabilities
-                                                delegate: ToggleRow {
-                                                    required property int index
-                                                    required property string modelData
-                                                    Layout.fillWidth: true
-                                                    showDivider: index > 0
-                                                    title: win.capabilityTitle(modelData)
-                                                    subtitle: win.capabilitySubtitle(modelData)
-                                                    checked: win.editCaps.indexOf(modelData) >= 0
-                                                    onToggled: win.toggleCapability(modelData)
-                                                }
-                                            }
-
-                                            Rectangle {
+                                            // Card 4: MODC Server Skills
+                                            SectionCard {
                                                 Layout.fillWidth: true
-                                                Layout.topMargin: 8
-                                                Layout.bottomMargin: 8
-                                                implicitHeight: 1
-                                                color: win.hairlineSubtle
-                                            }
+                                                visible: backend.modcEnabled
+                                                title: qsTr("MODC Server Skills")
+                                                subtitle: qsTr("Permissions and scoped targets for My Own Data Center services.")
+                                                contentSpacing: 0
 
-                                            GridLayout {
-                                                Layout.fillWidth: true
-                                                columns: 2
-                                                columnSpacing: 14
-                                                rowSpacing: 8
-
-                                                TextField {
-                                                    Layout.fillWidth: true
-                                                    placeholderText: qsTr("Allowed MODC Apps (* or comma-separated)")
-                                                    text: win.editModcApps
-                                                    onTextEdited: win.editModcApps = text
+                                                Repeater {
+                                                    model: backend.modcCapabilities
+                                                    delegate: ToggleRow {
+                                                        required property int index
+                                                        required property string modelData
+                                                        Layout.fillWidth: true
+                                                        showDivider: index > 0
+                                                        title: win.capabilityTitle(modelData)
+                                                        subtitle: win.capabilitySubtitle(modelData)
+                                                        checked: win.editCaps.indexOf(modelData) >= 0
+                                                        onToggled: win.toggleCapability(modelData)
+                                                    }
                                                 }
 
-                                                TextField {
+                                                Rectangle {
                                                     Layout.fillWidth: true
-                                                    placeholderText: qsTr("Allowed MODC VMs (* or comma-separated)")
-                                                    text: win.editModcVms
-                                                    onTextEdited: win.editModcVms = text
+                                                    Layout.topMargin: 10
+                                                    Layout.bottomMargin: 10
+                                                    implicitHeight: 1
+                                                    color: win.hairlineSubtle
+                                                }
+
+                                                RowLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 14
+
+                                                    InputField {
+                                                        Layout.fillWidth: true
+                                                        label: qsTr("Allowed MODC Apps")
+                                                        placeholderText: qsTr("* or comma-separated IDs")
+                                                        text: win.editModcApps
+                                                        onTextEdited: function(t) { win.editModcApps = t }
+                                                    }
+
+                                                    InputField {
+                                                        Layout.fillWidth: true
+                                                        label: qsTr("Allowed MODC VMs")
+                                                        placeholderText: qsTr("* or comma-separated IDs")
+                                                        text: win.editModcVms
+                                                        onTextEdited: function(t) { win.editModcVms = t }
+                                                    }
                                                 }
                                             }
-                                        }
                                         }
                                     }
                                 }
@@ -1604,345 +1660,429 @@ ApplicationWindow {
                     }
 
                     // =========================================================================
-                    // PAGE 2: COMMANDS & INSTALLED APPS
+                    // PAGE 2: COMMANDS & APPS (Unified Single-Surface Workspace, Zero Staggered Buttons)
                     // =========================================================================
                     Item {
                         ColumnLayout {
                             anchors.fill: parent
-                            anchors.margins: 28
-                            spacing: 18
+                            spacing: 0
 
-                            // Page Header
-                            RowLayout {
+                            // Unified 76px Sticky Header
+                            Item {
                                 Layout.fillWidth: true
-                                spacing: 12
+                                implicitHeight: 76
 
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 3
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        textFormat: Text.PlainText
-                                        text: qsTr("Commands & Apps")
-                                        font.pixelSize: 22
-                                        font.weight: Font.DemiBold
-                                        color: theme.foreground
-                                    }
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        textFormat: Text.PlainText
-                                        text: qsTr("Invoke allowlisted items over LoRa using open <app>, run <task>, or <name>.")
-                                        font.pixelSize: 12
-                                        color: win.textSecondary
-                                        wrapMode: Text.Wrap
-                                    }
+                                Rectangle {
+                                    anchors.bottom: parent.bottom
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    height: 1
+                                    color: win.hairlineSubtle
                                 }
 
-                                ActionButton {
-                                    variant: "primary"
-                                    text: qsTr("Custom Command")
-                                    leadingGlyph: "+"
-                                    onClicked: newCmdDialog.open()
-                                }
-                            }
-
-                            // Two perfectly baseline-aligned columns
-                            RowLayout {
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                spacing: 20
-
-                                // Left Column: Allowed on LoRa
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    Layout.preferredWidth: 1
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 28
+                                    anchors.rightMargin: 28
                                     spacing: 10
 
-                                    RowLayout {
+                                    ColumnLayout {
                                         Layout.fillWidth: true
-                                        implicitHeight: 32
-                                        spacing: 8
-
-                                        Label {
-                                            textFormat: Text.PlainText
-                                            text: qsTr("Allowed on LoRa")
-                                            font.pixelSize: 14
-                                            font.weight: Font.DemiBold
-                                            color: theme.foreground
-                                        }
-
-                                        StatusPill {
-                                            text: String(backend.tasks.length)
-                                            tone: "accent"
-                                        }
-
-                                        Item { Layout.fillWidth: true }
-                                    }
-
-                                    Rectangle {
-                                        Layout.fillWidth: true
-                                        Layout.fillHeight: true
-                                        radius: theme.radius
-                                        color: win.surfaceCard
-                                        border.width: 1
-                                        border.color: win.hairline
-
-                                        ListView {
-                                            anchors.fill: parent
-                                            anchors.margins: 8
-                                            clip: true
-                                            spacing: 6
-                                            model: backend.tasks
-                                            delegate: Rectangle {
-                                                required property var modelData
-                                                readonly property bool isApp: modelData.kind === "desktop-app"
-
-                                                width: ListView.view.width
-                                                height: 64
-                                                radius: Math.min(4, theme.radius)
-                                                color: win.surfaceElevated
-                                                border.width: 1
-                                                border.color: win.hairlineSubtle
-
-                                                RowLayout {
-                                                    anchors.fill: parent
-                                                    anchors.leftMargin: 12
-                                                    anchors.rightMargin: 12
-                                                    spacing: 10
-
-                                                    // Kind glyph emblem
-                                                    Rectangle {
-                                                        implicitWidth: 34
-                                                        implicitHeight: 34
-                                                        radius: Math.min(4, theme.radius)
-                                                        color: isApp
-                                                            ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.13 : 0.16)
-                                                            : Qt.rgba(win.fg.r, win.fg.g, win.fg.b, theme.light ? 0.07 : 0.09)
-
-                                                        Label {
-                                                            anchors.centerIn: parent
-                                                            textFormat: Text.PlainText
-                                                            text: isApp ? "󰀻" : "󰆍"
-                                                            font.pixelSize: 15
-                                                            color: isApp ? theme.accent : win.textSecondary
-                                                        }
-                                                    }
-
-                                                    ColumnLayout {
-                                                        Layout.fillWidth: true
-                                                        Layout.minimumWidth: 0
-                                                        spacing: 3
-
-                                                        RowLayout {
-                                                            Layout.fillWidth: true
-                                                            spacing: 6
-
-                                                            Label {
-                                                                Layout.fillWidth: true
-                                                                Layout.minimumWidth: 0
-                                                                textFormat: Text.PlainText
-                                                                text: modelData.name
-                                                                font.pixelSize: 13
-                                                                font.weight: Font.DemiBold
-                                                                color: theme.foreground
-                                                                elide: Text.ElideRight
-                                                            }
-
-                                                            StatusPill {
-                                                                text: isApp ? qsTr("App") : qsTr("Cmd")
-                                                                tone: isApp ? "accent" : "neutral"
-                                                            }
-
-                                                            StatusPill {
-                                                                text: modelData.tier === "read" ? qsTr("Read") : qsTr("Write")
-                                                                tone: modelData.tier === "read" ? "ok" : "warn"
-                                                            }
-                                                        }
-
-                                                        Label {
-                                                            Layout.fillWidth: true
-                                                            Layout.minimumWidth: 0
-                                                            textFormat: Text.PlainText
-                                                            text: modelData.execDisplay || modelData.description
-                                                            font.pixelSize: 11
-                                                            font.family: "monospace"
-                                                            color: win.textSecondary
-                                                            elide: Text.ElideRight
-                                                        }
-                                                    }
-
-                                                    ActionButton {
-                                                        variant: "danger"
-                                                        compact: true
-                                                        text: qsTr("Remove")
-                                                        onClicked: backend.removeTask(modelData.name)
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        EmptyState {
-                                            anchors.centerIn: parent
-                                            width: parent.width - 32
-                                            visible: backend.tasks.length === 0
-                                            glyph: "󰆍"
-                                            title: qsTr("No allowed commands yet")
-                                            subtitle: qsTr("Add a desktop app from the right or create a custom command to run over LoRa.")
-                                        }
-                                    }
-                                }
-
-                                // Right Column: Installed Applications
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    Layout.fillHeight: true
-                                    Layout.preferredWidth: 1
-                                    spacing: 10
-
-                                    RowLayout {
-                                        Layout.fillWidth: true
-                                        implicitHeight: 32
-                                        spacing: 8
+                                        spacing: 2
 
                                         Label {
                                             Layout.fillWidth: true
                                             textFormat: Text.PlainText
-                                            text: qsTr("Installed Applications")
-                                            font.pixelSize: 14
+                                            text: qsTr("Commands & Apps")
+                                            font.pixelSize: 19
                                             font.weight: Font.DemiBold
-                                            color: theme.foreground
+                                            color: win.brightFg
+                                            elide: Text.ElideRight
                                         }
 
-                                        ActionButton {
-                                            variant: "ghost"
-                                            compact: true
-                                            text: qsTr("Rescan")
-                                            onClicked: backend.loadDesktopApps()
+                                        Label {
+                                            Layout.fillWidth: true
+                                            textFormat: Text.PlainText
+                                            text: qsTr("Invoke allowlisted items over LoRa using open <app>, run <task>, or <name>.")
+                                            font.pixelSize: 12
+                                            color: win.textSecondary
+                                            elide: Text.ElideRight
                                         }
                                     }
 
+                                    ActionButton {
+                                        Layout.alignment: Qt.AlignVCenter
+                                        visible: win.commandsSubTab === 1
+                                        variant: "secondary"
+                                        leadingGlyph: "󰑐"
+                                        text: qsTr("Rescan")
+                                        onClicked: backend.loadDesktopApps()
+                                    }
+
+                                    ActionButton {
+                                        Layout.alignment: Qt.AlignVCenter
+                                        variant: "primary"
+                                        leadingGlyph: "+"
+                                        text: qsTr("Custom Command")
+                                        onClicked: newCmdDialog.open()
+                                    }
+                                }
+                            }
+
+                            // Unified Content Body (Segmented Switcher + Inline Search + Single Clean Table)
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+                                Layout.leftMargin: 28
+                                Layout.rightMargin: 28
+                                Layout.topMargin: 18
+                                Layout.bottomMargin: 24
+                                spacing: 14
+
+                                // Aligned 36px Toolbar Row: Segmented Control (left) + Search Input (right)
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 14
+
                                     Rectangle {
-                                        Layout.fillWidth: true
-                                        Layout.fillHeight: true
-                                        radius: theme.radius
-                                        color: win.surfaceCard
-                                        border.width: 1
-                                        border.color: win.hairline
+                                        Layout.alignment: Qt.AlignVCenter
+                                        implicitWidth: segRow.implicitWidth + 6
+                                        implicitHeight: 36
+                                        radius: Math.min(4, theme.radius)
+                                        color: win.surfaceTrack
 
-                                        ColumnLayout {
-                                            anchors.fill: parent
-                                            anchors.margins: 10
-                                            spacing: 8
+                                        RowLayout {
+                                            id: segRow
+                                            anchors.centerIn: parent
+                                            spacing: 3
 
-                                            RowLayout {
-                                                Layout.fillWidth: true
-                                                spacing: 6
+                                            Rectangle {
+                                                id: allowedTabRect
+                                                readonly property bool active: win.commandsSubTab === 0
+                                                implicitWidth: allowedTabRow.implicitWidth + 22
+                                                implicitHeight: 30
+                                                radius: Math.min(4, theme.radius)
+                                                color: active
+                                                    ? win.surfaceCard
+                                                    : (allowedTabMouse.containsMouse ? win.surfaceHover : "transparent")
+                                                Behavior on color { ColorAnimation { duration: 110 } }
 
-                                                TextField {
-                                                    Layout.fillWidth: true
-                                                    placeholderText: qsTr("Search installed apps...")
-                                                    text: win.appFilter
-                                                    onTextEdited: win.appFilter = text
+                                                RowLayout {
+                                                    id: allowedTabRow
+                                                    anchors.centerIn: parent
+                                                    spacing: 7
+                                                    Label {
+                                                        textFormat: Text.PlainText
+                                                        text: qsTr("Allowed on LoRa")
+                                                        font.pixelSize: 12
+                                                        font.weight: allowedTabRect.active ? Font.DemiBold : Font.Medium
+                                                        color: allowedTabRect.active ? win.brightFg : win.textSecondary
+                                                    }
+                                                    StatusPill {
+                                                        text: String(backend.tasks.length)
+                                                        tone: allowedTabRect.active ? "accent" : "neutral"
+                                                    }
                                                 }
 
-                                                ActionButton {
-                                                    visible: win.appFilter.length > 0
-                                                    variant: "ghost"
-                                                    compact: true
-                                                    text: "×"
-                                                    onClicked: win.appFilter = ""
+                                                MouseArea {
+                                                    id: allowedTabMouse
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: win.commandsSubTab = 0
                                                 }
                                             }
 
-                                            ListView {
-                                                Layout.fillWidth: true
-                                                Layout.fillHeight: true
-                                                clip: true
-                                                spacing: 4
-                                                model: win.filteredDesktopApps()
-                                                delegate: Rectangle {
-                                                    id: appRow
-                                                    required property var modelData
-                                                    readonly property bool alreadyAllowed: win.isDesktopAppAllowed(modelData.desktopId)
-                                                    readonly property string initialLetter: (modelData.name && modelData.name.length > 0)
-                                                        ? modelData.name.slice(0, 1).toUpperCase()
-                                                        : "A"
+                                            Rectangle {
+                                                id: catalogTabRect
+                                                readonly property bool active: win.commandsSubTab === 1
+                                                implicitWidth: catalogTabRow.implicitWidth + 22
+                                                implicitHeight: 30
+                                                radius: Math.min(4, theme.radius)
+                                                color: active
+                                                    ? win.surfaceCard
+                                                    : (catalogTabMouse.containsMouse ? win.surfaceHover : "transparent")
+                                                Behavior on color { ColorAnimation { duration: 110 } }
 
-                                                    width: ListView.view.width
-                                                    height: 54
-                                                    radius: Math.min(4, theme.radius)
-                                                    color: appHover.hovered
-                                                        ? win.surfaceElevated
-                                                        : Qt.rgba(win.fg.r, win.fg.g, win.fg.b, theme.light ? 0.025 : 0.03)
-                                                    Behavior on color { ColorAnimation { duration: 100 } }
+                                                RowLayout {
+                                                    id: catalogTabRow
+                                                    anchors.centerIn: parent
+                                                    spacing: 7
+                                                    Label {
+                                                        textFormat: Text.PlainText
+                                                        text: qsTr("App Catalog")
+                                                        font.pixelSize: 12
+                                                        font.weight: catalogTabRect.active ? Font.DemiBold : Font.Medium
+                                                        color: catalogTabRect.active ? win.brightFg : win.textSecondary
+                                                    }
+                                                    StatusPill {
+                                                        text: String(backend.desktopApps.length)
+                                                        tone: catalogTabRect.active ? "accent" : "neutral"
+                                                    }
+                                                }
 
-                                                    HoverHandler { id: appHover }
+                                                MouseArea {
+                                                    id: catalogTabMouse
+                                                    anchors.fill: parent
+                                                    hoverEnabled: true
+                                                    cursorShape: Qt.PointingHandCursor
+                                                    onClicked: {
+                                                        win.commandsSubTab = 1
+                                                        if (backend.desktopApps.length === 0) backend.loadDesktopApps()
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
 
-                                                    RowLayout {
-                                                        anchors.fill: parent
-                                                        anchors.leftMargin: 10
-                                                        anchors.rightMargin: 10
-                                                        spacing: 10
+                                    Item { Layout.fillWidth: true }
 
-                                                        Rectangle {
-                                                            implicitWidth: 32
-                                                            implicitHeight: 32
-                                                            radius: Math.min(4, theme.radius)
-                                                            color: appRow.alreadyAllowed
-                                                                ? Qt.rgba(win.colorOk.r, win.colorOk.g, win.colorOk.b, theme.light ? 0.13 : 0.16)
-                                                                : Qt.rgba(win.fg.r, win.fg.g, win.fg.b, theme.light ? 0.07 : 0.09)
+                                    InputField {
+                                        Layout.alignment: Qt.AlignVCenter
+                                        Layout.preferredWidth: 280
+                                        leadingGlyph: "󰍉"
+                                        clearable: true
+                                        placeholderText: qsTr("Filter commands & apps...")
+                                        text: win.commandsFilter
+                                        onTextEdited: function(t) { win.commandsFilter = t }
+                                    }
+                                }
 
-                                                            Label {
-                                                                anchors.centerIn: parent
-                                                                textFormat: Text.PlainText
-                                                                text: appRow.initialLetter
-                                                                font.pixelSize: 13
-                                                                font.weight: Font.DemiBold
-                                                                color: appRow.alreadyAllowed ? win.colorOk : theme.foreground
-                                                            }
-                                                        }
+                                // Single Calm Elevated List Surface (NO box-inside-box borders!)
+                                Rectangle {
+                                    Layout.fillWidth: true
+                                    Layout.fillHeight: true
+                                    radius: theme.radius
+                                    color: win.surfaceCard
+                                    border.width: 1
+                                    border.color: win.hairline
+                                    clip: true
 
-                                                        ColumnLayout {
-                                                            Layout.fillWidth: true
-                                                            spacing: 1
+                                    // SUBTAB 0: ALLOWED ON LORA
+                                    ListView {
+                                        anchors.fill: parent
+                                        visible: win.commandsSubTab === 0
+                                        clip: true
+                                        model: win.filteredAllowedTasks()
+                                        delegate: Rectangle {
+                                            id: allowedRow
+                                            required property int index
+                                            required property var modelData
+                                            readonly property bool isApp: modelData.kind === "desktop-app"
 
-                                                            Label {
-                                                                Layout.fillWidth: true
-                                                                textFormat: Text.PlainText
-                                                                text: appRow.modelData.name
-                                                                font.pixelSize: 13
-                                                                font.weight: Font.Medium
-                                                                color: theme.foreground
-                                                                elide: Text.ElideRight
-                                                            }
+                                            width: ListView.view.width
+                                            height: 58
+                                            color: allowedHover.hovered ? win.surfaceHover : "transparent"
+                                            Behavior on color { ColorAnimation { duration: 90 } }
 
-                                                            Label {
-                                                                Layout.fillWidth: true
-                                                                textFormat: Text.PlainText
-                                                                text: appRow.modelData.desktopId
-                                                                font.pixelSize: 11
-                                                                font.family: "monospace"
-                                                                color: win.textSecondary
-                                                                elide: Text.ElideRight
-                                                            }
-                                                        }
+                                            HoverHandler { id: allowedHover }
 
-                                                        StatusPill {
-                                                            visible: appRow.alreadyAllowed
-                                                            text: qsTr("Allowed")
-                                                            tone: "ok"
-                                                            showDot: true
-                                                        }
+                                            Rectangle {
+                                                visible: allowedRow.index > 0
+                                                anchors.top: parent.top
+                                                anchors.left: parent.left
+                                                anchors.right: parent.right
+                                                anchors.leftMargin: 18
+                                                anchors.rightMargin: 18
+                                                height: 1
+                                                color: win.hairlineSubtle
+                                            }
 
-                                                        ActionButton {
-                                                            visible: !appRow.alreadyAllowed
-                                                            variant: "subtle"
-                                                            compact: true
-                                                            text: qsTr("Allow")
-                                                            onClicked: backend.addDesktopAppTask(
+                                            RowLayout {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 18
+                                                anchors.rightMargin: 18
+                                                spacing: 14
+
+                                                // Circular soft emblem
+                                                Rectangle {
+                                                    Layout.alignment: Qt.AlignVCenter
+                                                    implicitWidth: 32
+                                                    implicitHeight: 32
+                                                    radius: 16
+                                                    color: allowedRow.isApp
+                                                        ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.13 : 0.16)
+                                                        : Qt.rgba(win.fg.r, win.fg.g, win.fg.b, theme.light ? 0.07 : 0.085)
+
+                                                    Label {
+                                                        anchors.centerIn: parent
+                                                        textFormat: Text.PlainText
+                                                        text: allowedRow.isApp ? "󰀻" : "󰆍"
+                                                        font.pixelSize: 14
+                                                        color: allowedRow.isApp ? theme.accent : win.textSecondary
+                                                    }
+                                                }
+
+                                                ColumnLayout {
+                                                    Layout.fillWidth: true
+                                                    Layout.minimumWidth: 0
+                                                    Layout.alignment: Qt.AlignVCenter
+                                                    spacing: 2
+
+                                                    Label {
+                                                        Layout.fillWidth: true
+                                                        textFormat: Text.PlainText
+                                                        text: allowedRow.modelData.name
+                                                        font.pixelSize: 13
+                                                        font.weight: Font.DemiBold
+                                                        color: win.brightFg
+                                                        elide: Text.ElideRight
+                                                    }
+
+                                                    Label {
+                                                        Layout.fillWidth: true
+                                                        textFormat: Text.PlainText
+                                                        text: allowedRow.modelData.execDisplay || allowedRow.modelData.description
+                                                        font.pixelSize: 11
+                                                        font.family: "monospace"
+                                                        color: win.textSecondary
+                                                        elide: Text.ElideRight
+                                                    }
+                                                }
+
+                                                StatusPill {
+                                                    Layout.alignment: Qt.AlignVCenter
+                                                    text: allowedRow.isApp ? qsTr("App") : qsTr("Cmd")
+                                                    tone: allowedRow.isApp ? "accent" : "neutral"
+                                                }
+
+                                                StatusPill {
+                                                    Layout.alignment: Qt.AlignVCenter
+                                                    text: allowedRow.modelData.tier === "read" ? qsTr("Read") : qsTr("Write")
+                                                    tone: allowedRow.modelData.tier === "read" ? "ok" : "warn"
+                                                }
+
+                                                ActionButton {
+                                                    Layout.alignment: Qt.AlignVCenter
+                                                    Layout.preferredWidth: 84
+                                                    variant: "danger"
+                                                    compact: true
+                                                    text: qsTr("Remove")
+                                                    onClicked: backend.removeTask(allowedRow.modelData.name)
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    EmptyState {
+                                        anchors.centerIn: parent
+                                        width: parent.width - 40
+                                        visible: win.commandsSubTab === 0 && backend.tasks.length === 0
+                                        glyph: "󰆍"
+                                        title: qsTr("No allowed commands yet")
+                                        subtitle: qsTr("Browse your installed applications or add a custom shell-free command to invoke over LoRa.")
+                                        actionText: qsTr("Browse App Catalog")
+                                        onActionClicked: {
+                                            win.commandsSubTab = 1
+                                            if (backend.desktopApps.length === 0) backend.loadDesktopApps()
+                                        }
+                                    }
+
+                                    // SUBTAB 1: INSTALLED APP CATALOG (Identical 58px rows & uniform 84px right column!)
+                                    ListView {
+                                        anchors.fill: parent
+                                        visible: win.commandsSubTab === 1
+                                        clip: true
+                                        model: win.filteredDesktopApps()
+                                        delegate: Rectangle {
+                                            id: appRow
+                                            required property int index
+                                            required property var modelData
+                                            readonly property string existingTaskName: win.findAllowedTaskByDesktopId(modelData.desktopId)
+                                            readonly property bool alreadyAllowed: existingTaskName.length > 0
+                                            readonly property string initialLetter: (modelData.name && modelData.name.length > 0)
+                                                ? modelData.name.slice(0, 1).toUpperCase()
+                                                : "A"
+
+                                            width: ListView.view.width
+                                            height: 58
+                                            color: appHover.hovered ? win.surfaceHover : "transparent"
+                                            Behavior on color { ColorAnimation { duration: 90 } }
+
+                                            HoverHandler { id: appHover }
+
+                                            Rectangle {
+                                                visible: appRow.index > 0
+                                                anchors.top: parent.top
+                                                anchors.left: parent.left
+                                                anchors.right: parent.right
+                                                anchors.leftMargin: 18
+                                                anchors.rightMargin: 18
+                                                height: 1
+                                                color: win.hairlineSubtle
+                                            }
+
+                                            RowLayout {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 18
+                                                anchors.rightMargin: 18
+                                                spacing: 14
+
+                                                Rectangle {
+                                                    Layout.alignment: Qt.AlignVCenter
+                                                    implicitWidth: 32
+                                                    implicitHeight: 32
+                                                    radius: 16
+                                                    color: appRow.alreadyAllowed
+                                                        ? Qt.rgba(win.colorOk.r, win.colorOk.g, win.colorOk.b, theme.light ? 0.13 : 0.16)
+                                                        : Qt.rgba(win.fg.r, win.fg.g, win.fg.b, theme.light ? 0.07 : 0.085)
+
+                                                    Label {
+                                                        anchors.centerIn: parent
+                                                        textFormat: Text.PlainText
+                                                        text: appRow.initialLetter
+                                                        font.pixelSize: 13
+                                                        font.weight: Font.DemiBold
+                                                        color: appRow.alreadyAllowed ? win.colorOk : win.brightFg
+                                                    }
+                                                }
+
+                                                ColumnLayout {
+                                                    Layout.fillWidth: true
+                                                    Layout.minimumWidth: 0
+                                                    Layout.alignment: Qt.AlignVCenter
+                                                    spacing: 2
+
+                                                    Label {
+                                                        Layout.fillWidth: true
+                                                        textFormat: Text.PlainText
+                                                        text: appRow.modelData.name
+                                                        font.pixelSize: 13
+                                                        font.weight: Font.Medium
+                                                        color: win.brightFg
+                                                        elide: Text.ElideRight
+                                                    }
+
+                                                    Label {
+                                                        Layout.fillWidth: true
+                                                        textFormat: Text.PlainText
+                                                        text: appRow.modelData.desktopId
+                                                        font.pixelSize: 11
+                                                        font.family: "monospace"
+                                                        color: win.textSecondary
+                                                        elide: Text.ElideRight
+                                                    }
+                                                }
+
+                                                StatusPill {
+                                                    Layout.alignment: Qt.AlignVCenter
+                                                    visible: appRow.alreadyAllowed
+                                                    text: qsTr("Allowed")
+                                                    tone: "ok"
+                                                    showDot: true
+                                                }
+
+                                                ActionButton {
+                                                    Layout.alignment: Qt.AlignVCenter
+                                                    Layout.preferredWidth: 84
+                                                    variant: appRow.alreadyAllowed ? "danger" : "subtle"
+                                                    compact: true
+                                                    text: appRow.alreadyAllowed ? qsTr("Remove") : qsTr("Allow")
+                                                    onClicked: {
+                                                        if (appRow.alreadyAllowed) {
+                                                            backend.removeTask(appRow.existingTaskName)
+                                                        } else {
+                                                            backend.addDesktopAppTask(
                                                                 win.slugifyAppAlias(appRow.modelData.desktopId),
                                                                 appRow.modelData.desktopId,
                                                                 appRow.modelData.name,
@@ -1960,53 +2100,69 @@ ApplicationWindow {
                     }
 
                     // =========================================================================
-                    // PAGE 3: PAIRED DEVICES
+                    // PAGE 3: PAIRED DEVICES (Unified 34px Controls on One Centerline)
                     // =========================================================================
                     Item {
                         ColumnLayout {
                             anchors.fill: parent
-                            anchors.margins: 28
-                            spacing: 18
+                            spacing: 0
 
-                            RowLayout {
+                            // Unified 76px Sticky Header
+                            Item {
                                 Layout.fillWidth: true
-                                spacing: 12
+                                implicitHeight: 76
 
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 3
-
-                                    RowLayout {
-                                        spacing: 10
-                                        Label {
-                                            textFormat: Text.PlainText
-                                            text: qsTr("Paired LoRa Devices")
-                                            font.pixelSize: 22
-                                            font.weight: Font.DemiBold
-                                            color: theme.foreground
-                                        }
-                                        StatusPill {
-                                            text: String(backend.devices.length)
-                                            tone: backend.devices.length > 0 ? "accent" : "neutral"
-                                        }
-                                    }
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        textFormat: Text.PlainText
-                                        text: qsTr("Trusted radios pinned by Meshtastic node ID with per-device TOTP authentication.")
-                                        font.pixelSize: 12
-                                        color: win.textSecondary
-                                        wrapMode: Text.Wrap
-                                    }
+                                Rectangle {
+                                    anchors.bottom: parent.bottom
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    height: 1
+                                    color: win.hairlineSubtle
                                 }
 
-                                ActionButton {
-                                    visible: backend.devices.length > 0
-                                    variant: "primary"
-                                    leadingGlyph: "󰐻"
-                                    text: qsTr("Pair New Radio")
-                                    onClicked: pairDialog.open()
+                                RowLayout {
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 28
+                                    anchors.rightMargin: 28
+                                    spacing: 10
+
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 2
+
+                                        RowLayout {
+                                            spacing: 8
+                                            Label {
+                                                textFormat: Text.PlainText
+                                                text: qsTr("Paired LoRa Devices")
+                                                font.pixelSize: 19
+                                                font.weight: Font.DemiBold
+                                                color: win.brightFg
+                                            }
+                                            StatusPill {
+                                                text: String(backend.devices.length)
+                                                tone: backend.devices.length > 0 ? "accent" : "neutral"
+                                            }
+                                        }
+
+                                        Label {
+                                            Layout.fillWidth: true
+                                            textFormat: Text.PlainText
+                                            text: qsTr("Trusted radios pinned by Meshtastic node ID with per-device auth policy.")
+                                            font.pixelSize: 12
+                                            color: win.textSecondary
+                                            elide: Text.ElideRight
+                                        }
+                                    }
+
+                                    ActionButton {
+                                        Layout.alignment: Qt.AlignVCenter
+                                        visible: backend.devices.length > 0
+                                        variant: "primary"
+                                        leadingGlyph: "󰐻"
+                                        text: qsTr("Pair New Radio")
+                                        onClicked: pairDialog.open()
+                                    }
                                 }
                             }
 
@@ -2014,118 +2170,140 @@ ApplicationWindow {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
 
-                                ListView {
+                                Rectangle {
                                     anchors.fill: parent
+                                    anchors.leftMargin: 28
+                                    anchors.rightMargin: 28
+                                    anchors.topMargin: 22
+                                    anchors.bottomMargin: 24
                                     visible: backend.devices.length > 0
+                                    radius: theme.radius
+                                    color: win.surfaceCard
+                                    border.width: 1
+                                    border.color: win.hairline
                                     clip: true
-                                    spacing: 10
-                                    model: backend.devices
-                                    delegate: Rectangle {
-                                        required property var modelData
-                                        width: ListView.view.width
-                                        height: 78
-                                        radius: theme.radius
-                                        color: win.surfaceCard
-                                        border.width: 1
-                                        border.color: win.hairline
 
-                                        RowLayout {
-                                            anchors.fill: parent
-                                            anchors.leftMargin: 16
-                                            anchors.rightMargin: 16
-                                            spacing: 14
+                                    ListView {
+                                        anchors.fill: parent
+                                        clip: true
+                                        model: backend.devices
+                                        delegate: Rectangle {
+                                            id: devRow
+                                            required property int index
+                                            required property var modelData
+
+                                            width: ListView.view.width
+                                            height: 74
+                                            color: devHover.hovered ? win.surfaceHover : "transparent"
+                                            Behavior on color { ColorAnimation { duration: 90 } }
+
+                                            HoverHandler { id: devHover }
 
                                             Rectangle {
-                                                implicitWidth: 40
-                                                implicitHeight: 40
-                                                radius: 20
-                                                color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.13 : 0.16)
-                                                border.width: 1
-                                                border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.25)
-
-                                                Label {
-                                                    anchors.centerIn: parent
-                                                    textFormat: Text.PlainText
-                                                    text: "󰐻"
-                                                    font.pixelSize: 18
-                                                    color: theme.accent
-                                                }
+                                                visible: devRow.index > 0
+                                                anchors.top: parent.top
+                                                anchors.left: parent.left
+                                                anchors.right: parent.right
+                                                anchors.leftMargin: 20
+                                                anchors.rightMargin: 20
+                                                height: 1
+                                                color: win.hairlineSubtle
                                             }
 
-                                            ColumnLayout {
-                                                Layout.fillWidth: true
-                                                Layout.minimumWidth: 0
-                                                spacing: 5
+                                            RowLayout {
+                                                anchors.fill: parent
+                                                anchors.leftMargin: 20
+                                                anchors.rightMargin: 20
+                                                spacing: 14
 
-                                                RowLayout {
-                                                    Layout.fillWidth: true
-                                                    spacing: 8
+                                                Rectangle {
+                                                    Layout.alignment: Qt.AlignVCenter
+                                                    implicitWidth: 38
+                                                    implicitHeight: 38
+                                                    radius: 19
+                                                    color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.13 : 0.16)
 
                                                     Label {
+                                                        anchors.centerIn: parent
                                                         textFormat: Text.PlainText
-                                                        text: modelData.label || modelData.nodeIdHex
-                                                        font.pixelSize: 14
-                                                        font.weight: Font.DemiBold
-                                                        color: theme.foreground
-                                                        elide: Text.ElideRight
-                                                    }
-
-                                                    StatusPill {
-                                                        text: modelData.nodeIdHex
-                                                        tone: "neutral"
-                                                        monospace: true
-                                                    }
-
-                                                    Item { Layout.fillWidth: true }
-                                                }
-
-                                                RowLayout {
-                                                    spacing: 6
-
-                                                    StatusPill {
-                                                        visible: Boolean(modelData.requirePki)
-                                                        text: modelData.authMode === "pki-trusted" ? qsTr("PKI Trusted") : "PKI"
-                                                        tone: modelData.authMode === "pki-trusted" ? "ok" : "accent"
-                                                        showDot: modelData.authMode === "pki-trusted"
-                                                    }
-
-                                                    StatusPill {
-                                                        text: modelData.hasPerDeviceTotp ? qsTr("Per-device TOTP") : qsTr("Global TOTP")
-                                                        tone: "neutral"
+                                                        text: "󰐻"
+                                                        font.pixelSize: 17
+                                                        color: theme.accent
                                                     }
                                                 }
-                                            }
 
-                                            ComboBox {
-                                                id: authCombo
-                                                Layout.preferredWidth: 162
-                                                font.pixelSize: 13
-                                                Material.roundedScale: theme.radius
-                                                model: win.authModeOptions
-                                                textRole: "label"
-                                                currentIndex: win.authModeIndex(modelData.authMode)
-                                                onActivated: function(idx) {
-                                                    backend.setDeviceAuthMode(modelData.nodeIdHex, win.authModeOptions[idx].id)
+                                                ColumnLayout {
+                                                    Layout.fillWidth: true
+                                                    Layout.minimumWidth: 0
+                                                    Layout.alignment: Qt.AlignVCenter
+                                                    spacing: 5
+
+                                                    RowLayout {
+                                                        Layout.fillWidth: true
+                                                        spacing: 8
+
+                                                        Label {
+                                                            textFormat: Text.PlainText
+                                                            text: devRow.modelData.label || devRow.modelData.nodeIdHex
+                                                            font.pixelSize: 14
+                                                            font.weight: Font.DemiBold
+                                                            color: win.brightFg
+                                                            elide: Text.ElideRight
+                                                        }
+
+                                                        StatusPill {
+                                                            text: devRow.modelData.nodeIdHex
+                                                            tone: "neutral"
+                                                            monospace: true
+                                                        }
+
+                                                        Item { Layout.fillWidth: true }
+                                                    }
+
+                                                    RowLayout {
+                                                        spacing: 6
+
+                                                        StatusPill {
+                                                            visible: Boolean(devRow.modelData.requirePki)
+                                                            text: devRow.modelData.authMode === "pki-trusted" ? qsTr("PKI Trusted") : "PKI"
+                                                            tone: devRow.modelData.authMode === "pki-trusted" ? "ok" : "accent"
+                                                            showDot: devRow.modelData.authMode === "pki-trusted"
+                                                        }
+
+                                                        StatusPill {
+                                                            text: devRow.modelData.hasPerDeviceTotp ? qsTr("Per-device TOTP") : qsTr("Global TOTP")
+                                                            tone: "neutral"
+                                                        }
+                                                    }
                                                 }
-                                            }
 
-                                            ComboBox {
-                                                id: profCombo
-                                                Layout.preferredWidth: 158
-                                                font.pixelSize: 13
-                                                Material.roundedScale: theme.radius
-                                                model: backend.profiles.map(function(p) { return p.id })
-                                                currentIndex: Math.max(0, model.indexOf(modelData.profile))
-                                                onActivated: function(idx) {
-                                                    backend.assignDeviceProfile(modelData.nodeIdHex, model[idx])
+                                                SelectBox {
+                                                    Layout.alignment: Qt.AlignVCenter
+                                                    Layout.preferredWidth: 158
+                                                    model: win.authModeOptions
+                                                    textRole: "label"
+                                                    currentIndex: win.authModeIndex(devRow.modelData.authMode)
+                                                    onActivated: function(idx) {
+                                                        backend.setDeviceAuthMode(devRow.modelData.nodeIdHex, win.authModeOptions[idx].id)
+                                                    }
                                                 }
-                                            }
 
-                                            ActionButton {
-                                                variant: "danger"
-                                                compact: true
-                                                text: qsTr("Revoke")
-                                                onClicked: backend.revokeDevice(modelData.nodeIdHex)
+                                                SelectBox {
+                                                    Layout.alignment: Qt.AlignVCenter
+                                                    Layout.preferredWidth: 152
+                                                    model: backend.profiles.map(function(p) { return p.id })
+                                                    currentIndex: Math.max(0, model.indexOf(devRow.modelData.profile))
+                                                    onActivated: function(idx) {
+                                                        backend.assignDeviceProfile(devRow.modelData.nodeIdHex, model[idx])
+                                                    }
+                                                }
+
+                                                ActionButton {
+                                                    Layout.alignment: Qt.AlignVCenter
+                                                    variant: "danger"
+                                                    text: qsTr("Revoke")
+                                                    onClicked: backend.revokeDevice(devRow.modelData.nodeIdHex)
+                                                }
                                             }
                                         }
                                     }
@@ -2146,17 +2324,17 @@ ApplicationWindow {
                     }
 
                     // =========================================================================
-                    // PAGE 4: SETTINGS & ACTIVITY (Sticky Save Bar + Scrollable Cards)
+                    // PAGE 4: CONNECTIONS & SETTINGS (Bespoke 36px Inputs + SlimSwitches)
                     // =========================================================================
                     Item {
                         ColumnLayout {
                             anchors.fill: parent
                             spacing: 0
 
-                            // Sticky Header & Save Action Bar
+                            // Unified 76px Sticky Header
                             Item {
                                 Layout.fillWidth: true
-                                implicitHeight: 82
+                                implicitHeight: 76
 
                                 Rectangle {
                                     anchors.bottom: parent.bottom
@@ -2170,7 +2348,7 @@ ApplicationWindow {
                                     anchors.fill: parent
                                     anchors.leftMargin: 28
                                     anchors.rightMargin: 28
-                                    spacing: 12
+                                    spacing: 10
 
                                     ColumnLayout {
                                         Layout.fillWidth: true
@@ -2179,10 +2357,11 @@ ApplicationWindow {
                                         Label {
                                             Layout.fillWidth: true
                                             textFormat: Text.PlainText
-                                            text: qsTr("Settings & Activity")
-                                            font.pixelSize: 22
+                                            text: qsTr("Connections & Settings")
+                                            font.pixelSize: 19
                                             font.weight: Font.DemiBold
-                                            color: theme.foreground
+                                            color: win.brightFg
+                                            elide: Text.ElideRight
                                         }
 
                                         Label {
@@ -2196,6 +2375,7 @@ ApplicationWindow {
                                     }
 
                                     ActionButton {
+                                        Layout.alignment: Qt.AlignVCenter
                                         visible: backend.pinConfigured
                                         variant: "danger"
                                         text: qsTr("Clear Fallback PIN")
@@ -2203,6 +2383,7 @@ ApplicationWindow {
                                     }
 
                                     ActionButton {
+                                        Layout.alignment: Qt.AlignVCenter
                                         variant: "primary"
                                         text: qsTr("Save Settings")
                                         onClicked: win.commitSettings(false)
@@ -2227,262 +2408,271 @@ ApplicationWindow {
                                         anchors.top: parent.top
                                         anchors.leftMargin: 28
                                         anchors.rightMargin: 28
-                                        anchors.topMargin: 20
+                                        anchors.topMargin: 22
                                         spacing: 16
 
-                                    // Section 1: Radio & Authentication
-                                    SectionCard {
-                                        Layout.fillWidth: true
-                                        title: qsTr("Off-Grid OS Radio & Authentication")
-                                        subtitle: qsTr("Connection to your local Off-Grid OS gateway radio and LoRa command verification rules.")
-                                        contentSpacing: 10
-
-                                        GridLayout {
+                                        // Section 1: Radio & Authentication
+                                        SectionCard {
                                             Layout.fillWidth: true
-                                            columns: 2
-                                            columnSpacing: 14
-                                            rowSpacing: 8
+                                            title: qsTr("Off-Grid OS Radio & Authentication")
+                                            subtitle: qsTr("Connection to your local Off-Grid OS gateway radio and LoRa command verification rules.")
+                                            contentSpacing: 14
 
-                                            TextField {
-                                                id: radioUrlField
-                                                Layout.columnSpan: 2
+                                            GridLayout {
                                                 Layout.fillWidth: true
-                                                placeholderText: qsTr("Home Off-Grid OS Radio URL")
-                                            }
+                                                columns: 2
+                                                columnSpacing: 16
+                                                rowSpacing: 14
 
-                                            TextField {
-                                                id: pollField
-                                                Layout.fillWidth: true
-                                                placeholderText: qsTr("Poll Interval (ms)")
-                                            }
-
-                                            TextField {
-                                                id: sessionTimeoutField
-                                                Layout.fillWidth: true
-                                                placeholderText: qsTr("Timed Session Timeout (min)")
-                                            }
-
-                                            TextField {
-                                                id: pinField
-                                                Layout.columnSpan: 2
-                                                Layout.fillWidth: true
-                                                echoMode: TextInput.Password
-                                                placeholderText: qsTr("Set New Challenge PIN (leave blank to keep)")
-                                            }
-                                        }
-
-                                        ColumnLayout {
-                                            Layout.fillWidth: true
-                                            spacing: 0
-
-                                            ToggleRow {
-                                                Layout.fillWidth: true
-                                                title: qsTr("Require PKI when available")
-                                                subtitle: qsTr("Reject unencrypted DMs from peers whose public key is known.")
-                                                checked: win.setRequirePki
-                                                onToggled: function(v) { win.setRequirePki = v }
-                                            }
-
-                                            ToggleRow {
-                                                Layout.fillWidth: true
-                                                showDivider: true
-                                                title: qsTr("Require TOTP for read commands")
-                                                subtitle: qsTr("Require a 6-digit authenticator code even for status and list queries.")
-                                                checked: win.setRequireTotpReads
-                                                onToggled: function(v) { win.setRequireTotpReads = v }
-                                            }
-                                        }
-                                    }
-
-                                    // Section 2: Omarchy Desktop Controls
-                                    SectionCard {
-                                        Layout.fillWidth: true
-                                        title: qsTr("Omarchy Desktop Integration")
-                                        subtitle: qsTr("Global safety switches for desktop commands on this host. Profiles cannot exceed these limits.")
-                                        contentSpacing: 0
-
-                                        ToggleRow {
-                                            Layout.fillWidth: true
-                                            title: qsTr("Enable Omarchy Desktop Handler")
-                                            subtitle: qsTr("Allow authenticated LoRa requests to control this Omarchy session.")
-                                            checked: win.setOmarchyEnabled
-                                            onToggled: function(v) { win.setOmarchyEnabled = v }
-                                        }
-
-                                        ColumnLayout {
-                                            Layout.fillWidth: true
-                                            visible: win.setOmarchyEnabled
-                                            spacing: 0
-
-                                            ToggleRow {
-                                                Layout.fillWidth: true
-                                                showDivider: true
-                                                title: qsTr("Lock Screen")
-                                                subtitle: qsTr("Allow triggering omarchy lock remotely.")
-                                                checked: win.setOmarchyAllowLock
-                                                onToggled: function(v) { win.setOmarchyAllowLock = v }
-                                            }
-
-                                            ToggleRow {
-                                                Layout.fillWidth: true
-                                                showDivider: true
-                                                title: qsTr("Notifications & Reminders")
-                                                subtitle: qsTr("Allow sending desktop alerts and scheduled reminders.")
-                                                checked: win.setOmarchyAllowNotify
-                                                onToggled: function(v) { win.setOmarchyAllowNotify = v }
-                                            }
-
-                                            ToggleRow {
-                                                Layout.fillWidth: true
-                                                showDivider: true
-                                                title: qsTr("Theme Changes")
-                                                subtitle: qsTr("Allow switching the active Omarchy theme.")
-                                                checked: win.setOmarchyAllowTheme
-                                                onToggled: function(v) { win.setOmarchyAllowTheme = v }
-                                            }
-
-                                            ToggleRow {
-                                                Layout.fillWidth: true
-                                                showDivider: true
-                                                title: qsTr("Audio, Nightlight, DND & Power Profile")
-                                                subtitle: qsTr("Allow toggling audio mute/volume, nightlight, Do Not Disturb, and power modes.")
-                                                checked: win.setOmarchyAllowControls
-                                                onToggled: function(v) { win.setOmarchyAllowControls = v }
-                                            }
-
-                                            ToggleRow {
-                                                Layout.fillWidth: true
-                                                showDivider: true
-                                                title: qsTr("Sleep, Reboot & Shutdown")
-                                                subtitle: qsTr("Permit power-state commands that suspend or power off this machine.")
-                                                badgeText: qsTr("High privilege")
-                                                badgeTone: "warn"
-                                                checked: win.setOmarchyAllowPower
-                                                onToggled: function(v) { win.setOmarchyAllowPower = v }
-                                            }
-                                        }
-                                    }
-
-                                    // Section 3: My Own Data Center (Optional)
-                                    SectionCard {
-                                        Layout.fillWidth: true
-                                        title: qsTr("My Own Data Center (Optional)")
-                                        subtitle: qsTr("Connect to a local MODC omarchyd daemon to manage Apps, VMs, Storage, and Backups.")
-                                        contentSpacing: 10
-
-                                        ToggleRow {
-                                            Layout.fillWidth: true
-                                            title: qsTr("Enable MODC Server Integration")
-                                            subtitle: qsTr("Turn off when running standalone on an Omarchy desktop without MODC.")
-                                            checked: win.setModcEnabled
-                                            onToggled: function(v) { win.setModcEnabled = v }
-                                        }
-
-                                        GridLayout {
-                                            Layout.fillWidth: true
-                                            visible: win.setModcEnabled
-                                            columns: 2
-                                            columnSpacing: 14
-                                            rowSpacing: 8
-
-                                            TextField {
-                                                id: modcUrlField
-                                                Layout.fillWidth: true
-                                                placeholderText: qsTr("Local MODC omarchyd URL")
-                                            }
-
-                                            TextField {
-                                                id: tokenField
-                                                Layout.fillWidth: true
-                                                echoMode: TextInput.Password
-                                                placeholderText: qsTr("Update MODC Device Token (leave blank to keep)")
-                                            }
-                                        }
-                                    }
-
-                                    // Section 4: Audit Log
-                                    SectionCard {
-                                        Layout.fillWidth: true
-                                        title: qsTr("Audit Log")
-                                        subtitle: qsTr("Chronological log of all LoRa pairing and command events.")
-                                        contentSpacing: 4
-
-                                        headerActions: [
-                                            StatusPill {
-                                                text: String(backend.auditEntries.length)
-                                                tone: "neutral"
-                                            }
-                                        ]
-
-                                        Label {
-                                            Layout.fillWidth: true
-                                            Layout.topMargin: 6
-                                            Layout.bottomMargin: 6
-                                            visible: backend.auditEntries.length === 0
-                                            textFormat: Text.PlainText
-                                            text: qsTr("No audit entries recorded yet.")
-                                            font.pixelSize: 12
-                                            color: win.textSecondary
-                                        }
-
-                                        Repeater {
-                                            model: backend.auditEntries
-                                            delegate: Item {
-                                                required property int index
-                                                required property var modelData
-                                                Layout.fillWidth: true
-                                                implicitHeight: 36
-
-                                                Rectangle {
-                                                    visible: index > 0
-                                                    anchors.top: parent.top
-                                                    anchors.left: parent.left
-                                                    anchors.right: parent.right
-                                                    height: 1
-                                                    color: win.hairlineSubtle
+                                                InputField {
+                                                    id: radioUrlField
+                                                    Layout.columnSpan: 2
+                                                    Layout.fillWidth: true
+                                                    monospace: true
+                                                    label: qsTr("Home Off-Grid OS Radio URL")
+                                                    placeholderText: "http://192.168.1.154"
                                                 }
 
-                                                RowLayout {
-                                                    anchors.fill: parent
-                                                    spacing: 12
+                                                InputField {
+                                                    id: pollField
+                                                    Layout.fillWidth: true
+                                                    monospace: true
+                                                    label: qsTr("Poll Interval (ms)")
+                                                    placeholderText: "1500"
+                                                }
 
-                                                    Label {
-                                                        textFormat: Text.PlainText
-                                                        font.pixelSize: 11
-                                                        font.family: "monospace"
-                                                        text: (modelData.ts || "").slice(0, 19)
-                                                        Layout.preferredWidth: 138
-                                                        color: win.textTertiary
-                                                    }
+                                                InputField {
+                                                    id: sessionTimeoutField
+                                                    Layout.fillWidth: true
+                                                    monospace: true
+                                                    label: qsTr("Timed Session Timeout (min)")
+                                                    placeholderText: "30"
+                                                }
 
-                                                    StatusPill {
-                                                        text: modelData.outcome || "-"
-                                                        tone: win.outcomeTone(modelData.outcome)
-                                                        showDot: true
-                                                    }
+                                                InputField {
+                                                    id: pinField
+                                                    Layout.columnSpan: 2
+                                                    Layout.fillWidth: true
+                                                    echoMode: TextInput.Password
+                                                    label: qsTr("Fallback Challenge PIN")
+                                                    placeholderText: qsTr("Leave blank to keep existing PIN")
+                                                }
+                                            }
 
-                                                    Label {
-                                                        textFormat: Text.PlainText
-                                                        font.pixelSize: 12
-                                                        font.family: "monospace"
-                                                        text: modelData.peer || "-"
-                                                        Layout.preferredWidth: 96
-                                                        color: win.textSecondary
-                                                        elide: Text.ElideRight
-                                                    }
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 0
 
-                                                    Label {
-                                                        Layout.fillWidth: true
-                                                        textFormat: Text.PlainText
-                                                        font.pixelSize: 12
-                                                        text: modelData.detail || ""
-                                                        color: theme.foreground
-                                                        elide: Text.ElideRight
-                                                    }
+                                                ToggleRow {
+                                                    Layout.fillWidth: true
+                                                    showDivider: true
+                                                    title: qsTr("Require PKI when available")
+                                                    subtitle: qsTr("Reject unencrypted DMs from peers whose public key is known.")
+                                                    checked: win.setRequirePki
+                                                    onToggled: function(v) { win.setRequirePki = v }
+                                                }
+
+                                                ToggleRow {
+                                                    Layout.fillWidth: true
+                                                    showDivider: true
+                                                    title: qsTr("Require TOTP for read commands")
+                                                    subtitle: qsTr("Require a 6-digit authenticator code even for status and list queries.")
+                                                    checked: win.setRequireTotpReads
+                                                    onToggled: function(v) { win.setRequireTotpReads = v }
                                                 }
                                             }
                                         }
-                                    }
+
+                                        // Section 2: Omarchy Desktop Controls
+                                        SectionCard {
+                                            Layout.fillWidth: true
+                                            title: qsTr("Omarchy Desktop Integration")
+                                            subtitle: qsTr("Global safety switches for desktop commands on this host. Profiles cannot exceed these limits.")
+                                            contentSpacing: 0
+
+                                            ToggleRow {
+                                                Layout.fillWidth: true
+                                                title: qsTr("Enable Omarchy Desktop Handler")
+                                                subtitle: qsTr("Allow authenticated LoRa requests to control this Omarchy session.")
+                                                checked: win.setOmarchyEnabled
+                                                onToggled: function(v) { win.setOmarchyEnabled = v }
+                                            }
+
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                visible: win.setOmarchyEnabled
+                                                spacing: 0
+
+                                                ToggleRow {
+                                                    Layout.fillWidth: true
+                                                    showDivider: true
+                                                    title: qsTr("Lock Screen")
+                                                    subtitle: qsTr("Allow triggering omarchy lock remotely.")
+                                                    checked: win.setOmarchyAllowLock
+                                                    onToggled: function(v) { win.setOmarchyAllowLock = v }
+                                                }
+
+                                                ToggleRow {
+                                                    Layout.fillWidth: true
+                                                    showDivider: true
+                                                    title: qsTr("Notifications & Reminders")
+                                                    subtitle: qsTr("Allow sending desktop alerts and scheduled reminders.")
+                                                    checked: win.setOmarchyAllowNotify
+                                                    onToggled: function(v) { win.setOmarchyAllowNotify = v }
+                                                }
+
+                                                ToggleRow {
+                                                    Layout.fillWidth: true
+                                                    showDivider: true
+                                                    title: qsTr("Theme Changes")
+                                                    subtitle: qsTr("Allow switching the active Omarchy theme.")
+                                                    checked: win.setOmarchyAllowTheme
+                                                    onToggled: function(v) { win.setOmarchyAllowTheme = v }
+                                                }
+
+                                                ToggleRow {
+                                                    Layout.fillWidth: true
+                                                    showDivider: true
+                                                    title: qsTr("Audio, Nightlight, DND & Power Profile")
+                                                    subtitle: qsTr("Allow toggling audio mute/volume, nightlight, Do Not Disturb, and power modes.")
+                                                    checked: win.setOmarchyAllowControls
+                                                    onToggled: function(v) { win.setOmarchyAllowControls = v }
+                                                }
+
+                                                ToggleRow {
+                                                    Layout.fillWidth: true
+                                                    showDivider: true
+                                                    title: qsTr("Sleep, Reboot & Shutdown")
+                                                    subtitle: qsTr("Permit power-state commands that suspend or power off this machine.")
+                                                    badgeText: qsTr("High privilege")
+                                                    badgeTone: "warn"
+                                                    checked: win.setOmarchyAllowPower
+                                                    onToggled: function(v) { win.setOmarchyAllowPower = v }
+                                                }
+                                            }
+                                        }
+
+                                        // Section 3: My Own Data Center (Optional)
+                                        SectionCard {
+                                            Layout.fillWidth: true
+                                            title: qsTr("My Own Data Center (Optional)")
+                                            subtitle: qsTr("Connect to a local MODC omarchyd daemon to manage Apps, VMs, Storage, and Backups.")
+                                            contentSpacing: 12
+
+                                            ToggleRow {
+                                                Layout.fillWidth: true
+                                                title: qsTr("Enable MODC Server Integration")
+                                                subtitle: qsTr("Turn off when running standalone on an Omarchy desktop without MODC.")
+                                                checked: win.setModcEnabled
+                                                onToggled: function(v) { win.setModcEnabled = v }
+                                            }
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                visible: win.setModcEnabled
+                                                spacing: 16
+
+                                                InputField {
+                                                    id: modcUrlField
+                                                    Layout.fillWidth: true
+                                                    monospace: true
+                                                    label: qsTr("Local MODC omarchyd URL")
+                                                    placeholderText: "http://127.0.0.1:2021"
+                                                }
+
+                                                InputField {
+                                                    id: tokenField
+                                                    Layout.fillWidth: true
+                                                    echoMode: TextInput.Password
+                                                    label: qsTr("MODC Device Token")
+                                                    placeholderText: qsTr("Leave blank to keep existing token")
+                                                }
+                                            }
+                                        }
+
+                                        // Section 4: Audit Log
+                                        SectionCard {
+                                            Layout.fillWidth: true
+                                            title: qsTr("Audit Log")
+                                            subtitle: qsTr("Chronological log of all LoRa pairing and command events.")
+                                            contentSpacing: 4
+
+                                            headerActions: [
+                                                StatusPill {
+                                                    text: String(backend.auditEntries.length)
+                                                    tone: "neutral"
+                                                }
+                                            ]
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                Layout.topMargin: 6
+                                                Layout.bottomMargin: 4
+                                                visible: backend.auditEntries.length === 0
+                                                textFormat: Text.PlainText
+                                                text: qsTr("No audit entries recorded yet.")
+                                                font.pixelSize: 12
+                                                color: win.textSecondary
+                                            }
+
+                                            Repeater {
+                                                model: backend.auditEntries
+                                                delegate: Item {
+                                                    required property int index
+                                                    required property var modelData
+                                                    Layout.fillWidth: true
+                                                    implicitHeight: 36
+
+                                                    Rectangle {
+                                                        visible: index > 0
+                                                        anchors.top: parent.top
+                                                        anchors.left: parent.left
+                                                        anchors.right: parent.right
+                                                        height: 1
+                                                        color: win.hairlineSubtle
+                                                    }
+
+                                                    RowLayout {
+                                                        anchors.fill: parent
+                                                        spacing: 12
+
+                                                        Label {
+                                                            textFormat: Text.PlainText
+                                                            font.pixelSize: 11
+                                                            font.family: "monospace"
+                                                            text: (modelData.ts || "").slice(0, 19)
+                                                            Layout.preferredWidth: 138
+                                                            color: win.textTertiary
+                                                        }
+
+                                                        StatusPill {
+                                                            text: modelData.outcome || "-"
+                                                            tone: win.outcomeTone(modelData.outcome)
+                                                            showDot: true
+                                                        }
+
+                                                        Label {
+                                                            textFormat: Text.PlainText
+                                                            font.pixelSize: 12
+                                                            font.family: "monospace"
+                                                            text: modelData.peer || "-"
+                                                            Layout.preferredWidth: 94
+                                                            color: win.textSecondary
+                                                            elide: Text.ElideRight
+                                                        }
+
+                                                        Label {
+                                                            Layout.fillWidth: true
+                                                            textFormat: Text.PlainText
+                                                            font.pixelSize: 12
+                                                            text: modelData.detail || ""
+                                                            color: win.brightFg
+                                                            elide: Text.ElideRight
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -2505,9 +2695,7 @@ ApplicationWindow {
         footer: Item { implicitHeight: 0 }
         Material.roundedScale: theme.radius
 
-        Overlay.modal: Rectangle {
-            color: win.modalScrim
-        }
+        Overlay.modal: Rectangle { color: win.modalScrim }
 
         background: Rectangle {
             color: win.surfaceCard
@@ -2519,7 +2707,7 @@ ApplicationWindow {
         onOpened: {
             newProfId.text = ""
             newProfLabel.text = ""
-            newProfId.forceActiveFocus()
+            newProfId.forceInputFocus()
         }
 
         ColumnLayout {
@@ -2535,9 +2723,9 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     textFormat: Text.PlainText
                     text: qsTr("Create Capability Profile")
-                    font.pixelSize: 17
+                    font.pixelSize: 16
                     font.weight: Font.DemiBold
-                    color: theme.foreground
+                    color: win.brightFg
                 }
                 Label {
                     Layout.fillWidth: true
@@ -2551,27 +2739,31 @@ ApplicationWindow {
 
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: win.hairlineSubtle }
 
-            TextField {
+            InputField {
                 id: newProfId
                 Layout.fillWidth: true
-                placeholderText: qsTr("Profile ID (e.g. media-remote)")
+                monospace: true
+                label: qsTr("Profile ID")
+                placeholderText: qsTr("e.g. media-remote")
             }
 
-            TextField {
+            InputField {
                 id: newProfLabel
                 Layout.fillWidth: true
-                placeholderText: qsTr("Display Label (e.g. Media Remote)")
+                label: qsTr("Display Label")
+                placeholderText: qsTr("e.g. Media Remote")
             }
+
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: win.hairlineSubtle }
 
             RowLayout {
                 Layout.fillWidth: true
-                Layout.topMargin: 4
                 spacing: 8
 
                 Item { Layout.fillWidth: true }
 
                 ActionButton {
-                    variant: "ghost"
+                    variant: "secondary"
                     text: qsTr("Cancel")
                     onClicked: newProfileDialog.reject()
                 }
@@ -2609,9 +2801,7 @@ ApplicationWindow {
         footer: Item { implicitHeight: 0 }
         Material.roundedScale: theme.radius
 
-        Overlay.modal: Rectangle {
-            color: win.modalScrim
-        }
+        Overlay.modal: Rectangle { color: win.modalScrim }
 
         background: Rectangle {
             color: win.surfaceCard
@@ -2624,7 +2814,7 @@ ApplicationWindow {
             cmdNameField.text = ""
             cmdDescField.text = ""
             cmdArgvField.text = ""
-            cmdNameField.forceActiveFocus()
+            cmdNameField.forceInputFocus()
         }
 
         ColumnLayout {
@@ -2640,9 +2830,9 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     textFormat: Text.PlainText
                     text: qsTr("Add Allowlisted Command")
-                    font.pixelSize: 17
+                    font.pixelSize: 16
                     font.weight: Font.DemiBold
-                    color: theme.foreground
+                    color: win.brightFg
                 }
                 Label {
                     Layout.fillWidth: true
@@ -2656,50 +2846,57 @@ ApplicationWindow {
 
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: win.hairlineSubtle }
 
-            TextField {
+            InputField {
                 id: cmdNameField
                 Layout.fillWidth: true
-                placeholderText: qsTr("LoRa Task Name (e.g. restart-waybar)")
+                monospace: true
+                label: qsTr("LoRa Task Name")
+                placeholderText: qsTr("e.g. restart-waybar")
             }
 
-            TextField {
+            InputField {
                 id: cmdDescField
                 Layout.fillWidth: true
-                placeholderText: qsTr("Short Description")
+                label: qsTr("Short Description")
+                placeholderText: qsTr("e.g. Reload top bar")
             }
 
-            TextField {
+            InputField {
                 id: cmdArgvField
                 Layout.fillWidth: true
-                placeholderText: qsTr("Executable & Arguments (e.g. uptime -p)")
+                monospace: true
+                label: qsTr("Executable & Arguments")
+                placeholderText: qsTr("e.g. uptime -p")
             }
 
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 10
+                spacing: 12
                 Label {
+                    Layout.preferredWidth: 112
                     textFormat: Text.PlainText
                     text: qsTr("Permission Tier")
                     font.pixelSize: 12
+                    font.weight: Font.Medium
                     color: win.textSecondary
                 }
-                ComboBox {
+                SelectBox {
                     id: cmdTierCombo
                     Layout.fillWidth: true
                     model: ["write", "read"]
-                    Material.roundedScale: theme.radius
                 }
             }
 
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: win.hairlineSubtle }
+
             RowLayout {
                 Layout.fillWidth: true
-                Layout.topMargin: 4
                 spacing: 8
 
                 Item { Layout.fillWidth: true }
 
                 ActionButton {
-                    variant: "ghost"
+                    variant: "secondary"
                     text: qsTr("Cancel")
                     onClicked: newCmdDialog.reject()
                 }
@@ -2737,9 +2934,7 @@ ApplicationWindow {
         Material.roundedScale: theme.radius
         onClosed: backend.cancelPairing()
 
-        Overlay.modal: Rectangle {
-            color: win.modalScrim
-        }
+        Overlay.modal: Rectangle { color: win.modalScrim }
 
         background: Rectangle {
             color: win.surfaceCard
@@ -2749,28 +2944,25 @@ ApplicationWindow {
         }
 
         ColumnLayout {
-            implicitWidth: 480
+            implicitWidth: 460
             spacing: 16
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
 
-            // Header
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 12
 
                 Rectangle {
-                    implicitWidth: 38
-                    implicitHeight: 38
-                    radius: 19
+                    implicitWidth: 36
+                    implicitHeight: 36
+                    radius: 18
                     color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.13 : 0.16)
-                    border.width: 1
-                    border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.28)
                     Label {
                         anchors.centerIn: parent
                         textFormat: Text.PlainText
                         text: "󰐻"
-                        font.pixelSize: 18
+                        font.pixelSize: 17
                         color: theme.accent
                     }
                 }
@@ -2782,9 +2974,9 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         textFormat: Text.PlainText
                         text: qsTr("Pair Field Radio")
-                        font.pixelSize: 17
+                        font.pixelSize: 16
                         font.weight: Font.DemiBold
-                        color: theme.foreground
+                        color: win.brightFg
                     }
                     Label {
                         Layout.fillWidth: true
@@ -2816,8 +3008,7 @@ ApplicationWindow {
 
                         Rectangle {
                             Layout.fillWidth: true
-                            implicitHeight: 3
-                            radius: 1.5
+                            implicitHeight: 2
                             color: reached ? theme.accent : win.hairline
                             Behavior on color { ColorAnimation { duration: 150 } }
                         }
@@ -2836,7 +3027,7 @@ ApplicationWindow {
 
             Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: win.hairlineSubtle }
 
-            // STAGE 1: Setup (idle or error)
+            // STAGE 1: Setup
             ColumnLayout {
                 Layout.fillWidth: true
                 visible: backend.pairingStage === "idle" || backend.pairingStage === "error"
@@ -2846,17 +3037,16 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     spacing: 12
                     Label {
-                        Layout.preferredWidth: 108
+                        Layout.preferredWidth: 102
                         textFormat: Text.PlainText
                         text: qsTr("Assign Profile")
-                        font.pixelSize: 13
+                        font.pixelSize: 12
                         font.weight: Font.Medium
-                        color: theme.foreground
+                        color: win.textSecondary
                     }
-                    ComboBox {
+                    SelectBox {
                         id: pairProfileCombo
                         Layout.fillWidth: true
-                        Material.roundedScale: theme.radius
                         model: backend.profiles.map(function(p) { return p.id })
                     }
                 }
@@ -2865,17 +3055,16 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     spacing: 12
                     Label {
-                        Layout.preferredWidth: 108
+                        Layout.preferredWidth: 102
                         textFormat: Text.PlainText
                         text: qsTr("Auth Mode")
-                        font.pixelSize: 13
+                        font.pixelSize: 12
                         font.weight: Font.Medium
-                        color: theme.foreground
+                        color: win.textSecondary
                     }
-                    ComboBox {
+                    SelectBox {
                         id: pairAuthCombo
                         Layout.fillWidth: true
-                        Material.roundedScale: theme.radius
                         model: win.authModeOptions
                         textRole: "label"
                         currentIndex: win.authModeIndex(win.pairAuthMode)
@@ -2901,6 +3090,7 @@ ApplicationWindow {
                     title: qsTr("Require Meshtastic PKI encryption")
                     subtitle: qsTr("Only accept end-to-end PKI encrypted direct messages from this radio.")
                     checked: win.pairAuthMode === "pki-trusted" ? true : win.pairRequirePki
+                    interactive: win.pairAuthMode !== "pki-trusted"
                     onToggled: function(v) {
                         win.pairRequirePki = win.pairAuthMode === "pki-trusted" ? true : v
                     }
@@ -2931,17 +3121,15 @@ ApplicationWindow {
 
                 Rectangle {
                     Layout.fillWidth: true
-                    implicitHeight: 68
-                    radius: theme.radius
+                    implicitHeight: 64
+                    radius: Math.min(4, theme.radius)
                     color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.10 : 0.13)
-                    border.width: 1
-                    border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.30)
 
                     Label {
                         anchors.centerIn: parent
                         textFormat: Text.PlainText
                         text: backend.pairingCode.length > 0 ? ("PAIR " + backend.pairingCode) : qsTr("Opening window...")
-                        font.pixelSize: 24
+                        font.pixelSize: 22
                         font.family: "monospace"
                         font.bold: true
                         color: theme.accent
@@ -2958,7 +3146,7 @@ ApplicationWindow {
                 }
             }
 
-            // STAGE 3: Matched incoming DM — host verification
+            // STAGE 3: Matched incoming DM — verify signal
             ColumnLayout {
                 Layout.fillWidth: true
                 visible: backend.pairingStage === "matched"
@@ -2970,16 +3158,14 @@ ApplicationWindow {
                     text: qsTr("Incoming radio matched. Verify RF signal and approve:")
                     font.pixelSize: 13
                     font.weight: Font.DemiBold
-                    color: theme.foreground
+                    color: win.brightFg
                 }
 
                 Rectangle {
                     Layout.fillWidth: true
                     implicitHeight: candCol.implicitHeight + 20
-                    radius: theme.radius
-                    color: win.surfaceElevated
-                    border.width: 1
-                    border.color: win.hairline
+                    radius: Math.min(4, theme.radius)
+                    color: win.surfaceTrack
 
                     ColumnLayout {
                         id: candCol
@@ -3000,7 +3186,7 @@ ApplicationWindow {
                                 text: backend.pairingCandidate.sender || "?"
                                 font.pixelSize: 13
                                 font.weight: Font.Medium
-                                color: theme.foreground
+                                color: win.brightFg
                                 elide: Text.ElideRight
                             }
                         }
@@ -3027,10 +3213,11 @@ ApplicationWindow {
                     }
                 }
 
-                TextField {
+                InputField {
                     id: pairLabelField
                     Layout.fillWidth: true
-                    placeholderText: qsTr("Device Label (e.g. My T-Deck Plus)")
+                    label: qsTr("Device Label")
+                    placeholderText: qsTr("e.g. My T-Deck Plus")
                 }
 
                 RowLayout {
@@ -3079,23 +3266,20 @@ ApplicationWindow {
                     font.pixelSize: 10
                 }
 
-                TextField {
+                InputField {
                     Layout.fillWidth: true
                     readOnly: true
+                    monospace: true
                     text: backend.pairedTotpSecret
-                    font.family: "monospace"
                 }
             }
 
-            // Error callout
             Rectangle {
                 Layout.fillWidth: true
                 visible: backend.pairingStage === "error" && backend.pairingMessage.length > 0
                 implicitHeight: pairErrLbl.implicitHeight + 16
                 radius: Math.min(4, theme.radius)
                 color: Qt.rgba(win.colorDanger.r, win.colorDanger.g, win.colorDanger.b, 0.14)
-                border.width: 1
-                border.color: Qt.rgba(win.colorDanger.r, win.colorDanger.g, win.colorDanger.b, 0.30)
 
                 Label {
                     id: pairErrLbl
@@ -3116,7 +3300,6 @@ ApplicationWindow {
                 Item { Layout.fillWidth: true }
                 ActionButton {
                     variant: "secondary"
-                    compact: true
                     text: qsTr("Close")
                     onClicked: pairDialog.close()
                 }
@@ -3135,9 +3318,7 @@ ApplicationWindow {
         focus: true
         padding: 24
 
-        Overlay.modal: Rectangle {
-            color: win.modalScrim
-        }
+        Overlay.modal: Rectangle { color: win.modalScrim }
 
         background: Rectangle {
             color: win.surfaceCard
@@ -3161,7 +3342,7 @@ ApplicationWindow {
                     text: qsTr("Keyboard Shortcuts")
                     font.pixelSize: 16
                     font.weight: Font.DemiBold
-                    color: theme.foreground
+                    color: win.brightFg
                 }
                 Label {
                     Layout.fillWidth: true
@@ -3197,16 +3378,14 @@ ApplicationWindow {
                             textFormat: Text.PlainText
                             text: modelData.action
                             font.pixelSize: 13
-                            color: theme.foreground
+                            color: win.brightFg
                         }
 
                         Rectangle {
                             implicitWidth: Math.max(52, keyLbl.implicitWidth + 14)
                             implicitHeight: 24
                             radius: Math.min(4, theme.radius)
-                            color: win.surfaceElevated
-                            border.width: 1
-                            border.color: win.hairline
+                            color: win.surfaceTrack
 
                             Label {
                                 id: keyLbl

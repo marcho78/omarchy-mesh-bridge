@@ -2,23 +2,28 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// Elevated inset surface container matching Apple System Settings & Material 3 tonal cards.
+// Clear elevated surface container with crisp contrast on both dark and light themes.
 Rectangle {
     id: card
 
     property string title: ""
     property string subtitle: ""
-    property int cardPadding: 18
-    property int contentSpacing: 12
+    property int cardPadding: 20
+    property int contentSpacing: 14
     default property alias content: bodyCol.data
     property alias headerActions: actionsSlot.data
 
     readonly property color fg: theme.foreground
+    readonly property color brightFg: theme.light
+        ? Qt.darker(fg, 1.15)
+        : Qt.tint(theme.colors.bright_foreground || fg, Qt.rgba(1, 1, 1, 0.35))
 
     radius: theme.radius
-    color: Qt.tint(theme.background, Qt.rgba(fg.r, fg.g, fg.b, theme.light ? 0.028 : 0.042))
+    color: theme.light
+        ? "#ffffff"
+        : (theme.colors.lighter_background || Qt.tint(theme.background, Qt.rgba(1, 1, 1, 0.075)))
     border.width: 1
-    border.color: Qt.rgba(fg.r, fg.g, fg.b, theme.light ? 0.11 : 0.095)
+    border.color: Qt.rgba(brightFg.r, brightFg.g, brightFg.b, theme.light ? 0.13 : 0.14)
     implicitHeight: outerCol.implicitHeight + cardPadding * 2
 
     ColumnLayout {
@@ -43,7 +48,7 @@ Rectangle {
                     text: card.title
                     font.pixelSize: 14
                     font.weight: Font.DemiBold
-                    color: theme.foreground
+                    color: card.brightFg
                     elide: Text.ElideRight
                 }
 
@@ -53,13 +58,14 @@ Rectangle {
                     textFormat: Text.PlainText
                     text: card.subtitle
                     font.pixelSize: 12
-                    color: Qt.rgba(card.fg.r, card.fg.g, card.fg.b, 0.62)
+                    color: Qt.rgba(card.brightFg.r, card.brightFg.g, card.brightFg.b, theme.light ? 0.72 : 0.76)
                     wrapMode: Text.Wrap
                 }
             }
 
             RowLayout {
                 id: actionsSlot
+                Layout.alignment: Qt.AlignVCenter
                 spacing: 8
             }
         }

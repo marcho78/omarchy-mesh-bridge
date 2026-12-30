@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-// Centered Apple / Material 3 empty state with tinted circular glyph medallion and optional CTA.
+// Centered high-contrast empty state with tinted circular glyph medallion and optional CTA.
 Item {
     id: empty
 
@@ -14,6 +14,9 @@ Item {
     signal actionClicked()
 
     readonly property color fg: theme.foreground
+    readonly property color brightFg: theme.light
+        ? Qt.darker(fg, 1.15)
+        : Qt.tint(theme.colors.bright_foreground || fg, Qt.rgba(1, 1, 1, 0.35))
 
     implicitWidth: 380
     implicitHeight: col.implicitHeight + 40
@@ -29,9 +32,9 @@ Item {
             implicitWidth: 54
             implicitHeight: 54
             radius: 27
-            color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.12 : 0.15)
+            color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.14 : 0.18)
             border.width: 1
-            border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.26)
+            border.color: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.34)
 
             Label {
                 anchors.centerIn: parent
@@ -49,7 +52,7 @@ Item {
             text: empty.title
             font.pixelSize: 16
             font.weight: Font.DemiBold
-            color: theme.foreground
+            color: empty.brightFg
         }
 
         Label {
@@ -58,8 +61,8 @@ Item {
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
             text: empty.subtitle
-            font.pixelSize: 12
-            color: Qt.rgba(empty.fg.r, empty.fg.g, empty.fg.b, 0.62)
+            font.pixelSize: 13
+            color: Qt.rgba(empty.brightFg.r, empty.brightFg.g, empty.brightFg.b, theme.light ? 0.74 : 0.78)
         }
 
         ActionButton {
