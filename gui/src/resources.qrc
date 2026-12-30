@@ -1,13 +1,16 @@
 <RCC>
     <qresource prefix="/">
-        <file alias="Main.qml">Main.qml</file>
-        <file alias="ActionButton.qml">ActionButton.qml</file>
-        <file alias="StatusPill.qml">StatusPill.qml</file>
-        <file alias="SectionCard.qml">SectionCard.qml</file>
-        <file alias="ToggleRow.qml">ToggleRow.qml</file>
-        <file alias="EmptyState.qml">EmptyState.qml</file>
+        <file>Main.qml</file>
+        <file>ActionButton.qml</file>
+        <file>EmptyState.qml</file>
+        <file>InputField.qml</file>
+        <file>SectionCard.qml</file>
+        <file>SelectBox.qml</file>
+        <file>SlimSwitch.qml</file>
+        <file>StatusPill.qml</file>
+        <file>ToggleRow.qml</file>
         <file alias="mesh-bridge.svg">../share/mesh-bridge.svg</file>
-        <file alias="i18n/en.json">i18n/en.json</file>
-        <file alias="i18n/da.json">i18n/da.json</file>
+        <file>i18n/en.json</file>
+        <file>i18n/da.json</file>
     </qresource>
 </RCC>

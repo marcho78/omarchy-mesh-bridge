@@ -1,9 +1,8 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
-// Apple System Settings style toggle row with crisp title, optional subtitle, badge, and Switch.
+// High-contrast Apple System Settings toggle row using SlimSwitch (38x22) and crisp hairlines.
 Item {
     id: rowItem
 
@@ -13,12 +12,16 @@ Item {
     property string badgeTone: "warn"
     property bool checked: false
     property bool showDivider: false
+    property bool interactive: true
 
     signal toggled(bool checked)
 
     readonly property color fg: theme.foreground
+    readonly property color brightFg: theme.light
+        ? Qt.darker(fg, 1.15)
+        : Qt.tint(theme.colors.bright_foreground || fg, Qt.rgba(1, 1, 1, 0.35))
 
-    implicitHeight: innerRow.implicitHeight + 16
+    implicitHeight: Math.max(48, innerRow.implicitHeight + 18)
 
     Rectangle {
         visible: rowItem.showDivider
@@ -26,7 +29,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         height: 1
-        color: Qt.rgba(rowItem.fg.r, rowItem.fg.g, rowItem.fg.b, theme.light ? 0.08 : 0.075)
+        color: Qt.rgba(rowItem.brightFg.r, rowItem.brightFg.g, rowItem.brightFg.b, theme.light ? 0.10 : 0.10)
     }
 
     RowLayout {
@@ -34,7 +37,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 12
+        spacing: 16
 
         Item {
             Layout.fillWidth: true
@@ -44,7 +47,7 @@ Item {
                 id: textCol
                 anchors.left: parent.left
                 anchors.right: parent.right
-                spacing: 2
+                spacing: 3
 
                 RowLayout {
                     Layout.fillWidth: true
@@ -55,7 +58,7 @@ Item {
                         text: rowItem.title
                         font.pixelSize: 13
                         font.weight: Font.Medium
-                        color: theme.foreground
+                        color: rowItem.brightFg
                         elide: Text.ElideRight
                     }
 
@@ -73,29 +76,25 @@ Item {
                     visible: rowItem.subtitle.length > 0
                     textFormat: Text.PlainText
                     text: rowItem.subtitle
-                    font.pixelSize: 11
-                    color: Qt.rgba(rowItem.fg.r, rowItem.fg.g, rowItem.fg.b, 0.58)
+                    font.pixelSize: 12
+                    color: Qt.rgba(rowItem.brightFg.r, rowItem.brightFg.g, rowItem.brightFg.b, theme.light ? 0.72 : 0.74)
                     wrapMode: Text.Wrap
                 }
             }
 
             MouseArea {
                 anchors.fill: parent
+                enabled: rowItem.interactive
                 cursorShape: Qt.PointingHandCursor
                 onClicked: rowItem.toggled(!rowItem.checked)
             }
         }
 
-        Switch {
-            id: sw
+        SlimSwitch {
+            Layout.alignment: Qt.AlignVCenter
             checked: rowItem.checked
-            focusPolicy: Qt.NoFocus
-            Material.accent: theme.accent
-            onToggled: {
-                const next = sw.checked
-                sw.checked = Qt.binding(function() { return rowItem.checked })
-                rowItem.toggled(next)
-            }
+            interactive: rowItem.interactive
+            onToggled: function(next) { rowItem.toggled(next) }
         }
     }
 }
