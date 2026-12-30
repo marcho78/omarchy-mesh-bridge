@@ -1,4 +1,6 @@
-use crate::config::{PeerEntry, PeerRole, ProfileConfig, SecurityConfig};
+use crate::config::{
+    is_high_privilege_capability, AuthMode, PeerEntry, PeerRole, ProfileConfig, SecurityConfig,
+};
 use crate::handlers::CommandTier;
 use crate::radio::MeshMessage;
 use crate::totp::verify_totp_step;
@@ -16,6 +18,8 @@ pub struct AuthState {
     pub failures_by_peer: HashMap<u32, u32>,
     #[serde(default)]
     pub locked_until_by_peer: HashMap<u32, u64>,
+    #[serde(default)]
+    pub session_until_by_peer: HashMap<u32, u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,12 +87,18 @@ impl<T> AuthGate<T> {
             .cloned()
             .map(|p| (p.node_id, p))
             .collect();
-        // Drop any pending challenges belonging to peers that were just revoked or when paused
+        // Drop any pending challenges and sessions belonging to revoked peers or when paused
         if cfg.host_mode.eq_ignore_ascii_case("paused") {
             self.challenges.clear();
+            self.state.session_until_by_peer.clear();
         } else {
             self.challenges
                 .retain(|(peer_id, _), _| self.allowed_map.contains_key(peer_id));
+            self.state.session_until_by_peer.retain(|peer_id, _| {
+                self.allowed_map
+                    .get(peer_id)
+                    .is_some_and(|p| p.auth_mode == AuthMode::Session)
+            });
         }
         self.cfg = cfg;
     }
@@ -224,9 +234,64 @@ impl<T> AuthGate<T> {
         AuthDecision::Granted { method: "totp" }
     }
 
+    pub fn peer_auth_mode(&self, peer_id: u32) -> AuthMode {
+        self.allowed_map
+            .get(&peer_id)
+            .map(|p| p.auth_mode)
+            .unwrap_or(AuthMode::Totp)
+    }
+
+    pub fn session_ttl_sec(&self) -> u64 {
+        self.cfg.session_ttl_sec.clamp(60, 86_400)
+    }
+
+    pub fn has_active_session(&self, peer_id: u32, now_ms: u64) -> bool {
+        self.state
+            .session_until_by_peer
+            .get(&peer_id)
+            .is_some_and(|&until| until > now_ms)
+    }
+
+    pub fn session_remaining_sec(&self, peer_id: u32, now_ms: u64) -> u64 {
+        self.state
+            .session_until_by_peer
+            .get(&peer_id)
+            .copied()
+            .filter(|&until| until > now_ms)
+            .map(|until| (until - now_ms).div_ceil(1000))
+            .unwrap_or(0)
+    }
+
+    /// Authenticate a peer with a fresh TOTP and open/extend its timed session.
+    pub fn unlock_session(&mut self, peer_id: u32, token: &str, now_ms: u64) -> Result<u64, &'static str> {
+        if self.is_paused() {
+            return Err("bridge_paused");
+        }
+        if !self.allowed_map.contains_key(&peer_id) {
+            return Err("peer_not_allowlisted");
+        }
+        match self.verify_totp_with_replay_guard(peer_id, token, now_ms) {
+            AuthDecision::Granted { .. } => {
+                let ttl = self.session_ttl_sec();
+                self.state
+                    .session_until_by_peer
+                    .insert(peer_id, now_ms + ttl * 1000);
+                Ok(ttl)
+            }
+            AuthDecision::Denied(reason) => Err(reason),
+            AuthDecision::NeedsChallenge => Err("invalid_totp"),
+        }
+    }
+
+    pub fn lock_session(&mut self, peer_id: u32) -> bool {
+        self.state.session_until_by_peer.remove(&peer_id).is_some()
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn authorize_action(
         &mut self,
         peer_id: u32,
+        msg_pki: bool,
         tier: CommandTier,
         capability: &str,
         target: Option<&str>,
@@ -236,16 +301,53 @@ impl<T> AuthGate<T> {
         if let Err(reason) = self.check_policy(peer_id, tier, capability, target) {
             return AuthDecision::Denied(reason);
         }
+
+        let auth_mode = self.peer_auth_mode(peer_id);
+        let high_priv = is_high_privilege_capability(capability);
+
+        if let Some(tok) = totp_token {
+            let decision = self.verify_totp_with_replay_guard(peer_id, tok, now_ms);
+            if matches!(decision, AuthDecision::Granted { .. }) && auth_mode == AuthMode::Session {
+                let ttl = self.session_ttl_sec();
+                self.state
+                    .session_until_by_peer
+                    .insert(peer_id, now_ms + ttl * 1000);
+            }
+            return decision;
+        }
+
         if tier == CommandTier::Read && !self.cfg.require_totp_for_reads {
             return AuthDecision::Granted { method: "allowlisted_dm" };
         }
-        if let Some(tok) = totp_token {
-            return self.verify_totp_with_replay_guard(peer_id, tok, now_ms);
+
+        if !high_priv {
+            match auth_mode {
+                AuthMode::PkiTrusted => {
+                    if msg_pki {
+                        return AuthDecision::Granted { method: "pki_trusted" };
+                    }
+                    if tier == CommandTier::Write && !self.cfg.pin.is_empty() {
+                        return AuthDecision::NeedsChallenge;
+                    }
+                    return AuthDecision::Denied("totp_required_non_pki");
+                }
+                AuthMode::Session => {
+                    if self.has_active_session(peer_id, now_ms) {
+                        return AuthDecision::Granted { method: "session" };
+                    }
+                }
+                AuthMode::Totp => {}
+            }
         }
-        if tier == CommandTier::Write && !self.cfg.pin.is_empty() {
+
+        if (tier == CommandTier::Write || high_priv) && !self.cfg.pin.is_empty() {
             return AuthDecision::NeedsChallenge;
         }
-        AuthDecision::Denied("totp_required")
+        AuthDecision::Denied(if high_priv {
+            "step_up_totp_required"
+        } else {
+            "totp_required"
+        })
     }
 
     pub fn create_challenge(&mut self, peer_id: u32, payload: T, now_ms: u64) -> (String, u64) {
@@ -356,6 +458,7 @@ mod tests {
             profile: "home-admin".into(),
             totp_secret: (*secret).clone(),
             require_pki: false,
+            auth_mode: AuthMode::Totp,
             paired_at: None,
         }];
         cfg.pin = "7741".into();
@@ -368,20 +471,20 @@ mod tests {
 
         let (c1, _) = totp_code(&secret, clock, 0).unwrap();
         assert_eq!(
-            gate.authorize_action(PEER_A, CommandTier::Read, "modc:read", None, Some(&c1), clock),
+            gate.authorize_action(PEER_A, true, CommandTier::Read, "modc:read", None, Some(&c1), clock),
             AuthDecision::Granted { method: "totp" }
         );
 
         // Exact replay 2s later rejected
         clock += 2_000;
         assert_eq!(
-            gate.authorize_action(PEER_A, CommandTier::Read, "modc:read", None, Some(&c1), clock),
+            gate.authorize_action(PEER_A, true, CommandTier::Read, "modc:read", None, Some(&c1), clock),
             AuthDecision::Denied("totp_replay_rejected")
         );
 
         // 2-step challenge fallback
         assert_eq!(
-            gate.authorize_action(PEER_A, CommandTier::Write, "modc:apps", Some("jellyfin"), None, clock),
+            gate.authorize_action(PEER_A, true, CommandTier::Write, "modc:apps", Some("jellyfin"), None, clock),
             AuthDecision::NeedsChallenge
         );
         let (nonce, _) = gate.create_challenge(PEER_A, "restart jellyfin", clock);
@@ -389,9 +492,9 @@ mod tests {
         assert!(matches!(gate.resolve_challenge(PEER_A, &nonce, "7741", false, clock), ChallengeOutcome::Denied(_)));
 
         // 3 bad TOTPs lock the peer out
-        assert_eq!(gate.authorize_action(PEER_A, CommandTier::Read, "modc:read", None, Some("000000"), clock), AuthDecision::Denied("invalid_totp"));
-        assert_eq!(gate.authorize_action(PEER_A, CommandTier::Read, "modc:read", None, Some("000000"), clock), AuthDecision::Denied("invalid_totp"));
-        assert_eq!(gate.authorize_action(PEER_A, CommandTier::Read, "modc:read", None, Some("000000"), clock), AuthDecision::Denied("locked_out"));
+        assert_eq!(gate.authorize_action(PEER_A, true, CommandTier::Read, "modc:read", None, Some("000000"), clock), AuthDecision::Denied("invalid_totp"));
+        assert_eq!(gate.authorize_action(PEER_A, true, CommandTier::Read, "modc:read", None, Some("000000"), clock), AuthDecision::Denied("invalid_totp"));
+        assert_eq!(gate.authorize_action(PEER_A, true, CommandTier::Read, "modc:read", None, Some("000000"), clock), AuthDecision::Denied("locked_out"));
         assert!(matches!(gate.check_envelope(&sample_msg(PEER_A, false), clock), EnvelopeCheck::Locked { .. }));
 
         clock += 601_000;
@@ -411,6 +514,7 @@ mod tests {
             profile: "travel-gobag".into(),
             totp_secret: (*secret).clone(),
             require_pki: false,
+            auth_mode: AuthMode::Totp,
             paired_at: None,
         }];
         let mut gate: AuthGate<()> = AuthGate::new(cfg.clone(), AuthState::default());
@@ -418,15 +522,15 @@ mod tests {
         let (c1, _) = totp_code(&secret, clock, 0).unwrap();
         // travel-gobag allows uptime task, denies modc:apps & unlisted tasks
         assert_eq!(
-            gate.authorize_action(PEER_A, CommandTier::Write, "modc:apps", Some("jellyfin"), Some(&c1), clock),
+            gate.authorize_action(PEER_A, true, CommandTier::Write, "modc:apps", Some("jellyfin"), Some(&c1), clock),
             AuthDecision::Denied("forbidden_by_profile")
         );
         assert_eq!(
-            gate.authorize_action(PEER_A, CommandTier::Write, "tasks:run", Some("evil-task"), Some(&c1), clock),
+            gate.authorize_action(PEER_A, true, CommandTier::Write, "tasks:run", Some("evil-task"), Some(&c1), clock),
             AuthDecision::Denied("forbidden_by_profile")
         );
         assert_eq!(
-            gate.authorize_action(PEER_A, CommandTier::Read, "tasks:run", Some("uptime"), Some(&c1), clock),
+            gate.authorize_action(PEER_A, true, CommandTier::Read, "tasks:run", Some("uptime"), Some(&c1), clock),
             AuthDecision::Granted { method: "totp" }
         );
 
@@ -436,11 +540,11 @@ mod tests {
         cfg.host_mode = "profile:observer".into();
         gate.update_config(cfg.clone());
         assert_eq!(
-            gate.authorize_action(PEER_A, CommandTier::Write, "omarchy:lock", None, Some(&c2), clock),
+            gate.authorize_action(PEER_A, true, CommandTier::Write, "omarchy:lock", None, Some(&c2), clock),
             AuthDecision::Denied("blocked_by_host_mode")
         );
         assert_eq!(
-            gate.authorize_action(PEER_A, CommandTier::Read, "modc:read", None, Some(&c2), clock),
+            gate.authorize_action(PEER_A, true, CommandTier::Read, "modc:read", None, Some(&c2), clock),
             AuthDecision::Granted { method: "totp" }
         );
 
@@ -450,8 +554,95 @@ mod tests {
         cfg.host_mode = "paused".into();
         gate.update_config(cfg);
         assert_eq!(
-            gate.authorize_action(PEER_A, CommandTier::Read, "modc:read", None, Some(&c3), clock),
+            gate.authorize_action(PEER_A, true, CommandTier::Read, "modc:read", None, Some(&c3), clock),
             AuthDecision::Denied("bridge_paused")
         );
+    }
+
+    #[test]
+    fn pki_trusted_and_timed_session_with_high_privilege_step_up() {
+        let mut clock: u64 = 1_700_000_010_000;
+        let secret = generate_totp_secret();
+        let mut cfg = SecurityConfig::default();
+        cfg.session_ttl_sec = 900; // 15m
+        cfg.allowed_peers = vec![PeerEntry {
+            node_id: PEER_A,
+            node_id_hex: "!20edcf8f".into(),
+            label: "T-Deck".into(),
+            role: PeerRole::Owner,
+            profile: "home-admin".into(),
+            totp_secret: (*secret).clone(),
+            require_pki: true,
+            auth_mode: AuthMode::PkiTrusted,
+            paired_at: None,
+        }];
+        let mut gate: AuthGate<()> = AuthGate::new(cfg.clone(), AuthState::default());
+
+        // PKI Trusted: routine reads & writes need ZERO OTP when msg_pki == true
+        assert_eq!(
+            gate.authorize_action(PEER_A, true, CommandTier::Write, "tasks:run", Some("browser"), None, clock),
+            AuthDecision::Granted { method: "pki_trusted" }
+        );
+        // Non-PKI DM is NOT auto-trusted!
+        assert_eq!(
+            gate.authorize_action(PEER_A, false, CommandTier::Write, "tasks:run", Some("browser"), None, clock),
+            AuthDecision::Denied("totp_required_non_pki")
+        );
+        // High-privilege power action ALWAYS requires step-up TOTP
+        assert_eq!(
+            gate.authorize_action(PEER_A, true, CommandTier::Write, "omarchy:power", None, None, clock),
+            AuthDecision::Denied("step_up_totp_required")
+        );
+        let (c1, _) = totp_code(&secret, clock, 0).unwrap();
+        assert_eq!(
+            gate.authorize_action(PEER_A, true, CommandTier::Write, "omarchy:power", None, Some(&c1), clock),
+            AuthDecision::Granted { method: "totp" }
+        );
+
+        // Switch peer to Timed Session mode
+        cfg.allowed_peers[0].auth_mode = AuthMode::Session;
+        cfg.allowed_peers[0].require_pki = false;
+        gate.update_config(cfg.clone());
+
+        // Locked initially
+        assert_eq!(
+            gate.authorize_action(PEER_A, true, CommandTier::Write, "tasks:run", Some("browser"), None, clock),
+            AuthDecision::Denied("totp_required")
+        );
+
+        // First command with TOTP unlocks session for 15m
+        clock += 31_000;
+        let (c2, _) = totp_code(&secret, clock, 0).unwrap();
+        assert_eq!(
+            gate.authorize_action(PEER_A, true, CommandTier::Write, "tasks:run", Some("browser"), Some(&c2), clock),
+            AuthDecision::Granted { method: "totp" }
+        );
+        assert!(gate.has_active_session(PEER_A, clock));
+
+        // Rapid-fire follow-up 2 seconds later runs WITHOUT OTP (no 30s replay wait!)
+        clock += 2_000;
+        assert_eq!(
+            gate.authorize_action(PEER_A, false, CommandTier::Write, "omarchy:controls", None, None, clock),
+            AuthDecision::Granted { method: "session" }
+        );
+        // High-privilege power action STILL steps up even during active session
+        assert_eq!(
+            gate.authorize_action(PEER_A, true, CommandTier::Write, "omarchy:power", None, None, clock),
+            AuthDecision::Denied("step_up_totp_required")
+        );
+
+        // Session expires after TTL
+        clock += 901_000;
+        assert!(!gate.has_active_session(PEER_A, clock));
+        assert_eq!(
+            gate.authorize_action(PEER_A, true, CommandTier::Write, "tasks:run", Some("browser"), None, clock),
+            AuthDecision::Denied("totp_required")
+        );
+
+        // Explicit unlock_session + lock_session
+        let (c3, _) = totp_code(&secret, clock, 0).unwrap();
+        assert_eq!(gate.unlock_session(PEER_A, &c3, clock), Ok(900));
+        assert!(gate.lock_session(PEER_A));
+        assert!(!gate.has_active_session(PEER_A, clock));
     }
 }

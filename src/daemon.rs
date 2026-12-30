@@ -168,9 +168,9 @@ impl BridgeDaemon {
                 run: Box::new(move || {
                     Box::pin(async move {
                         if modc_on {
-                            Ok("Cmds (<totp> <cmd>): status, apps, vms, backups, tasks, open <app>, run <task>, omarchy session|lock|notify|remind|theme|mute|nightlight|dnd".into())
+                            Ok("Cmds: status, apps, vms, backups, tasks, open <app>, run <task>, omarchy session|lock|notify|remind|theme|mute|nightlight|dnd, auth <totp>, logout".into())
                         } else {
-                            Ok("Omarchy (<totp> <cmd>): status, tasks, open <app>, run <task>, theme [name], omarchy lock|notify <msg>|remind <m> <msg>|mute|mic|nightlight|dnd|battery".into())
+                            Ok("Omarchy: status, tasks, open <app>, run <task>, theme [name], omarchy lock|notify <msg>|remind <m> <msg>|mute|mic|nightlight|dnd|battery, auth <totp>, logout".into())
                         }
                     })
                 }),
@@ -266,15 +266,55 @@ impl BridgeDaemon {
                 return Ok(());
             }
             ParsedInput::Command { totp, verb, args } => {
+                // Built-in timed session commands: "auth <totp>", "unlock <totp>", "<totp> auth", and "logout" / "bye" / "relock".
+                if matches!(verb.as_str(), "auth" | "unlock") {
+                    let code = totp.as_deref().or_else(|| args.first().map(String::as_str)).unwrap_or("");
+                    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+                        self.send_reply(peer_id, "Usage: auth <6-digit-totp>").await?;
+                        return Ok(());
+                    }
+                    let res = self.auth.unlock_session(peer_id, code, now_ms);
+                    self.persist_state();
+                    match res {
+                        Ok(ttl_sec) => {
+                            let mins = (ttl_sec / 60).max(1);
+                            self.audit(json!({ "outcome": "ok", "authMethod": "totp", "peer": format_node_id_hex(peer_id), "summary": format!("session unlocked ({}m)", mins) }));
+                            self.send_reply(
+                                peer_id,
+                                &format!("OK: unlocked for {}m (routine cmds need no OTP; send 'logout' to lock)", mins),
+                            )
+                            .await?;
+                        }
+                        Err(reason) => {
+                            self.audit(json!({ "outcome": "deny", "reason": reason, "peer": format_node_id_hex(peer_id), "verb": verb }));
+                            self.send_reply(peer_id, &format!("DENIED: {}", reason)).await?;
+                        }
+                    }
+                    return Ok(());
+                }
+                if matches!(verb.as_str(), "logout" | "bye" | "relock") {
+                    let was_open = self.auth.lock_session(peer_id);
+                    self.persist_state();
+                    self.audit(json!({ "outcome": "ok", "peer": format_node_id_hex(peer_id), "summary": "session locked" }));
+                    let msg_out = if was_open {
+                        "OK: session locked"
+                    } else {
+                        "OK: no active session"
+                    };
+                    self.send_reply(peer_id, msg_out).await?;
+                    return Ok(());
+                }
+
                 let Some(action) = self.resolve_action(&verb, &args) else {
                     self.audit(json!({ "outcome": "unknown_cmd", "peer": format_node_id_hex(peer_id), "verb": verb }));
-                    self.send_reply(peer_id, &format!("Unknown cmd '{}'. Send '<totp> help'", verb))
+                    self.send_reply(peer_id, &format!("Unknown cmd '{}'. Send 'help'", verb))
                         .await?;
                     return Ok(());
                 };
 
                 let decision = self.auth.authorize_action(
                     peer_id,
+                    msg.pki,
                     action.tier,
                     action.capability,
                     action.target.as_deref(),

@@ -212,6 +212,7 @@ void Backend::refreshAll() {
                m_omarchyAllowPower = obj.value(QStringLiteral("omarchyAllowPower")).toBool(false);
                m_requirePki = obj.value(QStringLiteral("requirePkiWhenAvailable")).toBool(false);
                m_requireTotpForReads = obj.value(QStringLiteral("requireTotpForReads")).toBool(true);
+               m_sessionTtlSec = obj.value(QStringLiteral("sessionTtlSec")).toInt(1800);
                m_pinConfigured = obj.value(QStringLiteral("pinConfigured")).toBool(false);
                m_modcTokenConfigured = obj.value(QStringLiteral("modcTokenConfigured")).toBool(false);
            });
@@ -262,6 +263,7 @@ void Backend::refreshAll() {
                    row.insert(QStringLiteral("role"), d.value(QStringLiteral("role")).toString());
                    row.insert(QStringLiteral("profile"), d.value(QStringLiteral("profile")).toString());
                    row.insert(QStringLiteral("requirePki"), d.value(QStringLiteral("requirePki")).toBool());
+                   row.insert(QStringLiteral("authMode"), d.value(QStringLiteral("authMode")).toString(QStringLiteral("totp")));
                    row.insert(QStringLiteral("hasPerDeviceTotp"), d.value(QStringLiteral("hasPerDeviceTotp")).toBool());
                    row.insert(QStringLiteral("pairedAt"), d.value(QStringLiteral("pairedAt")).toString());
                    list.append(row);
@@ -459,6 +461,18 @@ void Backend::assignDeviceProfile(const QString &nodeIdHex, const QString &profi
            });
 }
 
+void Backend::setDeviceAuthMode(const QString &nodeIdHex, const QString &authMode) {
+    m_errorMessage.clear();
+    runCli({QStringLiteral("device-auth"), nodeIdHex, authMode, QStringLiteral("--json")},
+           [this](bool ok, const QByteArray &, const QString &err) {
+               if (!ok) {
+                   m_errorMessage = err;
+                   return;
+               }
+               refreshAll();
+           });
+}
+
 void Backend::revokeDevice(const QString &nodeIdHex) {
     m_errorMessage.clear();
     runCli({QStringLiteral("revoke"), nodeIdHex, QStringLiteral("--json")},
@@ -541,6 +555,7 @@ void Backend::saveSettings(const QString &radioUrl,
                            bool omarchyAllowPower,
                            bool requirePki,
                            bool requireTotpForReads,
+                           int sessionTtlSec,
                            const QString &newPin,
                            bool clearPin,
                            const QString &newDeviceToken) {
@@ -560,6 +575,7 @@ void Backend::saveSettings(const QString &radioUrl,
         QStringLiteral("--omarchy-allow-power"), omarchyAllowPower ? QStringLiteral("true") : QStringLiteral("false"),
         QStringLiteral("--require-pki"), requirePki ? QStringLiteral("true") : QStringLiteral("false"),
         QStringLiteral("--require-totp-for-reads"), requireTotpForReads ? QStringLiteral("true") : QStringLiteral("false"),
+        QStringLiteral("--session-ttl-sec"), QString::number(qBound(60, sessionTtlSec, 86400)),
     };
     if (clearPin) {
         args << QStringLiteral("--clear-pin");
@@ -578,7 +594,7 @@ void Backend::saveSettings(const QString &radioUrl,
     });
 }
 
-void Backend::startPairing(const QString &profileId, bool requirePki) {
+void Backend::startPairing(const QString &profileId, bool requirePki, const QString &authMode) {
     cancelPairing();
     m_pairingStage = QStringLiteral("waiting");
     m_pairingCode.clear();
@@ -596,7 +612,9 @@ void Backend::startPairing(const QString &profileId, bool requirePki) {
     args << QStringLiteral("pair") << QStringLiteral("--json-stream");
     if (!profileId.trimmed().isEmpty())
         args << QStringLiteral("--profile") << profileId.trimmed();
-    if (requirePki)
+    if (!authMode.trimmed().isEmpty())
+        args << QStringLiteral("--auth-mode") << authMode.trimmed();
+    if (requirePki || authMode.trimmed() == QStringLiteral("pki-trusted"))
         args << QStringLiteral("--require-pki");
 
     connect(m_pairProcess, &QProcess::readyReadStandardOutput, this, [this] {

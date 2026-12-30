@@ -1,4 +1,4 @@
-use omarchy_mesh_bridge::config::{save_secure_json, Config, PeerRole};
+use omarchy_mesh_bridge::config::{save_secure_json, AuthMode, Config, PeerRole};
 use omarchy_mesh_bridge::daemon::BridgeDaemon;
 use omarchy_mesh_bridge::handlers::{modc::ModcHandler, omarchy::OmarchyHandler, Handler};
 use omarchy_mesh_bridge::modc_client::ModcClient;
@@ -182,6 +182,7 @@ async fn end_to_end_pairing_hot_reload_totp_replay_modc_and_omarchy() {
         PeerRole::Owner,
         Some("home-admin"),
         false,
+        AuthMode::Totp,
     );
     let pair_b = commit_paired_peer(
         &mut cfg,
@@ -190,6 +191,7 @@ async fn end_to_end_pairing_hot_reload_totp_replay_modc_and_omarchy() {
         PeerRole::Readonly,
         None,
         false,
+        AuthMode::Totp,
     );
     save_secure_json(&cfg_path, &cfg).unwrap();
 
@@ -279,6 +281,139 @@ async fn end_to_end_pairing_hot_reload_totp_replay_modc_and_omarchy() {
     inbox.lock().unwrap().push(MeshMessage { seq_id: 14, is_channel: false, peer_node_id: PEER_A, text: format!("{} status", code_a4), ..Default::default() });
     daemon.poll_once(clock).await.unwrap();
     assert_eq!(replies.lock().unwrap().len(), count_before);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn end_to_end_pki_trusted_and_timed_session_flows() {
+    let dir = std::env::temp_dir().join(format!("omarchy-bridge-auth-modes-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let cfg_path = dir.join("config.json");
+    let tasks_path = dir.join("tasks.json");
+    std::fs::write(
+        &tasks_path,
+        serde_json::to_string(&json!({
+            "tasks": {
+                "ping-task": { "tier": "write", "exec": ["echo", "pong-zero-otp"], "timeoutMs": 3000 }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    const PEER_PKI: u32 = 0x20edcf8f;
+    const PEER_SESS: u32 = 0x14dc7ecb;
+    let mut clock: u64 = 1_700_000_005_000;
+
+    let inbox: Arc<Mutex<Vec<MeshMessage>>> = Arc::new(Mutex::new(Vec::new()));
+    let replies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+
+    let radio_url = {
+        let inbox = inbox.clone();
+        let replies = replies.clone();
+        spawn_http_mock(move |method, path, _auth, body| {
+            if method == "GET" && path == "/api/v1/mesh/state" {
+                let msgs = inbox.lock().unwrap().clone();
+                return (200, json!({ "activeProtocol": 1, "revision": msgs.len(), "peers": [], "messages": msgs }));
+            }
+            if method == "POST" && path == "/api/v1/mesh/send" {
+                let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+                replies.lock().unwrap().push(parsed);
+                return (200, json!({ "ok": true }));
+            }
+            (404, json!({ "error": "not found" }))
+        })
+        .await
+    };
+
+    let mut cfg = Config::default().normalize();
+    cfg.radio.base_url = radio_url;
+    cfg.modc.enabled = false;
+    cfg.omarchy.tasks_file = tasks_path.to_string_lossy().into_owned();
+    cfg.security.session_ttl_sec = 900;
+    cfg.state_file = dir.join("state.json").to_string_lossy().into_owned();
+    cfg.audit_log_file = dir.join("audit.jsonl").to_string_lossy().into_owned();
+
+    let _pair_pki = commit_paired_peer(
+        &mut cfg,
+        &PairingCandidate { node_id: PEER_PKI, node_id_hex: "!20edcf8f".into(), sender: "T-Deck".into(), protocol: 1, pki: true, rssi: -60.0, snr: 10.0, hops: 0 },
+        Some("T-Deck"),
+        PeerRole::Owner,
+        Some("home-admin"),
+        true,
+        AuthMode::PkiTrusted,
+    );
+    let pair_sess = commit_paired_peer(
+        &mut cfg,
+        &PairingCandidate { node_id: PEER_SESS, node_id_hex: "!14dc7ecb".into(), sender: "Phone".into(), protocol: 1, pki: true, rssi: -62.0, snr: 9.0, hops: 0 },
+        Some("Phone"),
+        PeerRole::Owner,
+        Some("home-admin"),
+        false,
+        AuthMode::Session,
+    );
+    save_secure_json(&cfg_path, &cfg).unwrap();
+
+    let radio: Arc<dyn RadioAdapter> = Arc::new(OffGridHttpAdapter::new(&cfg.radio).unwrap());
+    let handlers: Vec<Box<dyn Handler>> = vec![Box::new(OmarchyHandler::with_shared(
+        std::sync::Arc::new(std::sync::RwLock::new(cfg.omarchy.clone())),
+        true,
+    ))];
+    let mut daemon = BridgeDaemon::new(cfg.clone(), Some(cfg_path.clone()), radio, handlers);
+    assert_eq!(daemon.poll_once(clock).await.unwrap(), 0);
+
+    // 1. PEER_PKI runs routine write task with ZERO OTP over PKI DM!
+    inbox.lock().unwrap().push(MeshMessage {
+        seq_id: 2,
+        protocol: 1,
+        is_channel: false,
+        peer_node_id: PEER_PKI,
+        pki: true,
+        text: "ping-task".into(),
+        ..Default::default()
+    });
+    // Non-PKI packet from PEER_PKI is dropped by envelope require_pki=true
+    inbox.lock().unwrap().push(MeshMessage {
+        seq_id: 3,
+        protocol: 1,
+        is_channel: false,
+        peer_node_id: PEER_PKI,
+        pki: false,
+        text: "ping-task".into(),
+        ..Default::default()
+    });
+    daemon.poll_once(clock).await.unwrap();
+    {
+        let sent = replies.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0]["text"].as_str().unwrap().contains("OK(ping-task): pong-zero-otp"));
+    }
+
+    // 2. PEER_SESS unlocks once with "auth <totp>", fires 2 bare commands back-to-back, then "logout" locks it!
+    let (code_s1, _) = totp_code(&pair_sess.totp_secret, clock, 0).unwrap();
+    {
+        let mut q = inbox.lock().unwrap();
+        q.push(MeshMessage { seq_id: 4, protocol: 1, is_channel: false, peer_node_id: PEER_SESS, pki: true, text: "ping-task".into(), ..Default::default() });
+        q.push(MeshMessage { seq_id: 5, protocol: 1, is_channel: false, peer_node_id: PEER_SESS, pki: true, text: format!("auth {}", code_s1), ..Default::default() });
+        q.push(MeshMessage { seq_id: 6, protocol: 1, is_channel: false, peer_node_id: PEER_SESS, pki: true, text: "ping-task".into(), ..Default::default() });
+        q.push(MeshMessage { seq_id: 7, protocol: 1, is_channel: false, peer_node_id: PEER_SESS, pki: true, text: "tasks".into(), ..Default::default() });
+        q.push(MeshMessage { seq_id: 8, protocol: 1, is_channel: false, peer_node_id: PEER_SESS, pki: true, text: "logout".into(), ..Default::default() });
+        q.push(MeshMessage { seq_id: 9, protocol: 1, is_channel: false, peer_node_id: PEER_SESS, pki: true, text: "ping-task".into(), ..Default::default() });
+    }
+    clock += 2_000;
+    daemon.poll_once(clock).await.unwrap();
+    {
+        let sent = replies.lock().unwrap();
+        assert_eq!(sent.len(), 7);
+        assert!(sent[1]["text"].as_str().unwrap().contains("DENIED: totp_required"));
+        assert!(sent[2]["text"].as_str().unwrap().contains("OK: unlocked for 15m"));
+        assert!(sent[3]["text"].as_str().unwrap().contains("OK(ping-task): pong-zero-otp"));
+        assert!(sent[4]["text"].as_str().unwrap().contains("Tasks: ping-task"));
+        assert!(sent[5]["text"].as_str().unwrap().contains("OK: session locked"));
+        assert!(sent[6]["text"].as_str().unwrap().contains("DENIED: totp_required"));
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }

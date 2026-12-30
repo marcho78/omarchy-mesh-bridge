@@ -33,6 +33,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool omarchyAllowPower READ omarchyAllowPower NOTIFY stateChanged)
     Q_PROPERTY(bool requirePki READ requirePki NOTIFY stateChanged)
     Q_PROPERTY(bool requireTotpForReads READ requireTotpForReads NOTIFY stateChanged)
+    Q_PROPERTY(int sessionTtlSec READ sessionTtlSec NOTIFY stateChanged)
     Q_PROPERTY(bool pinConfigured READ pinConfigured NOTIFY stateChanged)
     Q_PROPERTY(bool modcTokenConfigured READ modcTokenConfigured NOTIFY stateChanged)
 
@@ -91,6 +92,7 @@ public:
     bool omarchyAllowPower() const { return m_omarchyAllowPower; }
     bool requirePki() const { return m_requirePki; }
     bool requireTotpForReads() const { return m_requireTotpForReads; }
+    int sessionTtlSec() const { return m_sessionTtlSec; }
     bool pinConfigured() const { return m_pinConfigured; }
     bool modcTokenConfigured() const { return m_modcTokenConfigured; }
 
@@ -132,6 +134,7 @@ public:
                                  const QStringList &allowedTasks);
     Q_INVOKABLE void deleteProfile(const QString &id);
     Q_INVOKABLE void assignDeviceProfile(const QString &nodeIdHex, const QString &profileId);
+    Q_INVOKABLE void setDeviceAuthMode(const QString &nodeIdHex, const QString &authMode);
     Q_INVOKABLE void revokeDevice(const QString &nodeIdHex);
     Q_INVOKABLE void addCommandTask(const QString &name,
                                     const QString &description,
@@ -155,10 +158,11 @@ public:
                                   bool omarchyAllowPower,
                                   bool requirePki,
                                   bool requireTotpForReads,
+                                  int sessionTtlSec,
                                   const QString &newPin,
                                   bool clearPin,
                                   const QString &newDeviceToken);
-    Q_INVOKABLE void startPairing(const QString &profileId, bool requirePki);
+    Q_INVOKABLE void startPairing(const QString &profileId, bool requirePki, const QString &authMode = QStringLiteral("pki-trusted"));
     Q_INVOKABLE void approvePairing(const QString &label);
     Q_INVOKABLE void rejectPairing();
     Q_INVOKABLE void cancelPairing();
@@ -204,6 +208,7 @@ private:
     bool m_omarchyAllowPower = false;
     bool m_requirePki = false;
     bool m_requireTotpForReads = true;
+    int m_sessionTtlSec = 1800;
     bool m_pinConfigured = false;
     bool m_modcTokenConfigured = false;
 
