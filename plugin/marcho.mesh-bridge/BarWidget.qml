@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import qs.Commons
@@ -40,6 +41,15 @@ BarWidget {
     if (isPaused) return "󱔑"
     if (isCapped) return "󰀂"
     return "󰐻"
+  }
+
+  function outcomeColor(outcome) {
+    var s = String(outcome || "").toLowerCase()
+    if (s === "ok" || s === "paired" || s === "allowed") return Commons.Color.accent
+    if (s.indexOf("deny") >= 0 || s.indexOf("reject") >= 0 || s.indexOf("err") >= 0 || s.indexOf("fail") >= 0 || s.indexOf("paused") >= 0) {
+      return Commons.Color.urgent
+    }
+    return Commons.Color.muted
   }
 
   function buildTooltip() {
@@ -168,43 +178,59 @@ BarWidget {
     bar: root.bar
     owner: root
     open: root.popupOpen
-    contentWidth: popup.fittedContentWidth(Style.space(310))
+    contentWidth: popup.fittedContentWidth(Style.space(332))
     contentHeight: popup.fittedContentHeight(cardColumn.implicitHeight)
 
-    Column {
+    ColumnLayout {
       id: cardColumn
       width: parent.width
       spacing: Style.space(10)
 
-      // Header row
-      Row {
-        width: parent.width
+      // Header lockup + live daemon badge
+      RowLayout {
+        Layout.fillWidth: true
         spacing: Style.space(8)
 
+        Rectangle {
+          implicitWidth: Style.space(8)
+          implicitHeight: Style.space(8)
+          radius: Style.space(4)
+          color: root.isPaused
+            ? Commons.Color.urgent
+            : (root.daemonActive ? Commons.Color.accent : Commons.Color.muted)
+          Behavior on color { ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic } }
+        }
+
         Text {
+          Layout.fillWidth: true
           textFormat: Text.PlainText
           text: strings.t("title")
           color: Commons.Color.popups.text
           font.family: Style.font.family
           font.pixelSize: Style.font.subtitle
           font.bold: true
+          elide: Text.ElideRight
         }
-
-        Item { width: Style.space(4); height: 1 }
 
         Rectangle {
           radius: Style.space(4)
-          color: root.daemonActive ? Commons.Color.accent : Commons.Color.menu.selectedBackground
-          implicitWidth: statusBadge.implicitWidth + Style.space(10)
-          implicitHeight: statusBadge.implicitHeight + Style.space(4)
-          anchors.verticalCenter: parent.verticalCenter
+          color: root.daemonActive
+            ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.16)
+            : Commons.Color.menu.selectedBackground
+          border.width: 1
+          border.color: root.daemonActive
+            ? Qt.rgba(Commons.Color.accent.r, Commons.Color.accent.g, Commons.Color.accent.b, 0.34)
+            : Commons.Color.popups.border
+          implicitWidth: statusBadge.implicitWidth + Style.space(12)
+          implicitHeight: statusBadge.implicitHeight + Style.space(6)
+          Behavior on color { ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic } }
 
           Text {
             id: statusBadge
             anchors.centerIn: parent
             textFormat: Text.PlainText
             text: root.daemonActive ? strings.t("status.active") : strings.t("status.stopped")
-            color: root.daemonActive ? Commons.Color.popups.background : Commons.Color.popups.text
+            color: root.daemonActive ? Commons.Color.accent : Commons.Color.muted
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
             font.bold: true
@@ -212,8 +238,9 @@ BarWidget {
         }
       }
 
+      // Concise telemetry subtitle
       Text {
-        width: parent.width
+        Layout.fillWidth: true
         textFormat: Text.PlainText
         text: strings.tn("radios", root.peerCount).arg(Commons.I18n.formatNumber(root.peerCount))
           + "  ·  "
@@ -221,11 +248,18 @@ BarWidget {
         color: Commons.Color.muted
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
+        elide: Text.ElideRight
+      }
+
+      Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: 1
+        color: Qt.rgba(Commons.Color.popups.border.r, Commons.Color.popups.border.g, Commons.Color.popups.border.b, 0.55)
       }
 
       // Host Mode switcher
       Text {
-        width: parent.width
+        Layout.fillWidth: true
         textFormat: Text.PlainText
         text: strings.t("section.mode")
         color: Commons.Color.muted
@@ -235,76 +269,125 @@ BarWidget {
       }
 
       Flow {
-        width: parent.width
+        Layout.fillWidth: true
         spacing: Style.space(6)
 
+        // Normal pill
         Rectangle {
+          readonly property bool selected: root.hostMode === "normal"
           radius: Style.space(4)
-          color: root.hostMode === "normal" ? Commons.Color.accent : Commons.Color.menu.selectedBackground
-          border.color: Commons.Color.popups.border
-          implicitWidth: normalLbl.implicitWidth + Style.space(14)
-          implicitHeight: normalLbl.implicitHeight + Style.space(8)
+          color: selected
+            ? Commons.Color.accent
+            : (normalHover.hovered ? Commons.Color.menu.selectedBackground : "transparent")
+          border.width: 1
+          border.color: selected ? Commons.Color.accent : Commons.Color.popups.border
+          implicitWidth: normalLbl.implicitWidth + Style.space(16)
+          implicitHeight: normalLbl.implicitHeight + Style.space(10)
+          Behavior on color { ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic } }
+
+          HoverHandler { id: normalHover }
+
           Text {
             id: normalLbl
             anchors.centerIn: parent
             textFormat: Text.PlainText
             text: strings.t("mode.normal")
-            color: root.hostMode === "normal" ? Commons.Color.popups.background : Commons.Color.popups.text
+            color: parent.selected ? Commons.Color.popups.background : Commons.Color.popups.text
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
-            font.bold: root.hostMode === "normal"
+            font.bold: parent.selected
           }
-          MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.switchMode("normal") }
+
+          MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.switchMode("normal")
+          }
         }
 
+        // Paused pill
         Rectangle {
+          readonly property bool selected: root.isPaused
           radius: Style.space(4)
-          color: root.isPaused ? Commons.Color.urgent : Commons.Color.menu.selectedBackground
-          border.color: Commons.Color.popups.border
-          implicitWidth: pausedLbl.implicitWidth + Style.space(14)
-          implicitHeight: pausedLbl.implicitHeight + Style.space(8)
+          color: selected
+            ? Commons.Color.urgent
+            : (pausedHover.hovered ? Commons.Color.menu.selectedBackground : "transparent")
+          border.width: 1
+          border.color: selected ? Commons.Color.urgent : Commons.Color.popups.border
+          implicitWidth: pausedLbl.implicitWidth + Style.space(16)
+          implicitHeight: pausedLbl.implicitHeight + Style.space(10)
+          Behavior on color { ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic } }
+
+          HoverHandler { id: pausedHover }
+
           Text {
             id: pausedLbl
             anchors.centerIn: parent
             textFormat: Text.PlainText
             text: strings.t("mode.paused")
-            color: root.isPaused ? Commons.Color.popups.background : Commons.Color.popups.text
+            color: parent.selected ? Commons.Color.popups.background : Commons.Color.popups.text
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
-            font.bold: root.isPaused
+            font.bold: parent.selected
           }
-          MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.switchMode("paused") }
+
+          MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.switchMode("paused")
+          }
         }
 
+        // Profile ceiling pills
         Repeater {
           model: root.profileList
           delegate: Rectangle {
+            id: capPill
             required property var modelData
             readonly property string modeVal: "profile:" + root.plain(modelData.id)
             readonly property bool selected: root.hostMode === modeVal
+
             radius: Style.space(4)
-            color: selected ? Commons.Color.accent : Commons.Color.menu.selectedBackground
-            border.color: Commons.Color.popups.border
-            implicitWidth: profLbl.implicitWidth + Style.space(14)
-            implicitHeight: profLbl.implicitHeight + Style.space(8)
+            color: selected
+              ? Commons.Color.accent
+              : (capHover.hovered ? Commons.Color.menu.selectedBackground : "transparent")
+            border.width: 1
+            border.color: selected ? Commons.Color.accent : Commons.Color.popups.border
+            implicitWidth: profLbl.implicitWidth + Style.space(16)
+            implicitHeight: profLbl.implicitHeight + Style.space(10)
+            Behavior on color { ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic } }
+
+            HoverHandler { id: capHover }
+
             Text {
               id: profLbl
               anchors.centerIn: parent
               textFormat: Text.PlainText
-              text: strings.t("mode.cap").arg(root.plain(modelData.label || modelData.id))
-              color: selected ? Commons.Color.popups.background : Commons.Color.popups.text
+              text: strings.t("mode.cap").arg(root.plain(capPill.modelData.label || capPill.modelData.id))
+              color: capPill.selected ? Commons.Color.popups.background : Commons.Color.popups.text
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
-              font.bold: selected
+              font.bold: capPill.selected
             }
-            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.switchMode(modeVal) }
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.switchMode(capPill.modeVal)
+            }
           }
         }
       }
 
+      Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: 1
+        color: Qt.rgba(Commons.Color.popups.border.r, Commons.Color.popups.border.g, Commons.Color.popups.border.b, 0.55)
+      }
+
       // Recent LoRa Activity
       Text {
-        width: parent.width
+        Layout.fillWidth: true
         textFormat: Text.PlainText
         text: strings.t("section.activity")
         color: Commons.Color.muted
@@ -314,51 +397,94 @@ BarWidget {
       }
 
       Text {
-        width: parent.width
+        Layout.fillWidth: true
         visible: root.recentEvents.length === 0
         textFormat: Text.PlainText
         text: strings.t("activity.empty")
         color: Commons.Color.muted
         font.family: Style.font.family
         font.pixelSize: Style.font.caption
+        wrapMode: Text.Wrap
       }
 
-      Repeater {
-        model: root.recentEvents
-        delegate: Text {
-          required property var modelData
-          width: cardColumn.width
-          elide: Text.ElideRight
-          textFormat: Text.PlainText
-          color: Commons.Color.popups.text
-          font.family: Style.font.family
-          font.pixelSize: Style.font.caption
-          text: root.plain(modelData.outcome) + " · " + root.plain(modelData.peer || "-")
-            + " · " + root.plain(modelData.summary || modelData.reason || modelData.error || "")
+      ColumnLayout {
+        Layout.fillWidth: true
+        visible: root.recentEvents.length > 0
+        spacing: Style.space(6)
+
+        Repeater {
+          model: root.recentEvents
+          delegate: RowLayout {
+            required property var modelData
+            Layout.fillWidth: true
+            spacing: Style.space(8)
+
+            Rectangle {
+              implicitWidth: Style.space(6)
+              implicitHeight: Style.space(6)
+              radius: Style.space(3)
+              color: root.outcomeColor(modelData.outcome)
+            }
+
+            Text {
+              Layout.fillWidth: true
+              elide: Text.ElideRight
+              textFormat: Text.PlainText
+              color: Commons.Color.popups.text
+              font.family: Style.font.family
+              font.pixelSize: Style.font.caption
+              text: root.plain(modelData.outcome) + " · " + root.plain(modelData.peer || "-")
+                + " · " + root.plain(modelData.summary || modelData.reason || modelData.error || "")
+            }
+          }
         }
       }
 
-      Text {
-        width: parent.width
+      // Inline error callout
+      Rectangle {
+        Layout.fillWidth: true
         visible: root.lastError.length > 0
-        wrapMode: Text.Wrap
-        textFormat: Text.PlainText
-        color: Commons.Color.urgent
-        font.family: Style.font.family
-        font.pixelSize: Style.font.caption
-        text: root.lastError
+        implicitHeight: errTxt.implicitHeight + Style.space(10)
+        radius: Style.space(4)
+        color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.14)
+        border.width: 1
+        border.color: Qt.rgba(Commons.Color.urgent.r, Commons.Color.urgent.g, Commons.Color.urgent.b, 0.32)
+
+        Text {
+          id: errTxt
+          anchors.fill: parent
+          anchors.margins: Style.space(5)
+          wrapMode: Text.Wrap
+          textFormat: Text.PlainText
+          color: Commons.Color.urgent
+          font.family: Style.font.family
+          font.pixelSize: Style.font.caption
+          text: root.lastError
+        }
       }
 
-      // Footer action buttons
+      Rectangle {
+        Layout.fillWidth: true
+        implicitHeight: 1
+        color: Qt.rgba(Commons.Color.popups.border.r, Commons.Color.popups.border.g, Commons.Color.popups.border.b, 0.55)
+      }
+
+      // Footer action bar
       Flow {
-        width: parent.width
+        Layout.fillWidth: true
         spacing: Style.space(6)
 
         Rectangle {
           radius: Style.space(4)
-          color: Commons.Color.accent
+          color: mgrHover.hovered
+            ? Qt.tint(Commons.Color.accent, Qt.rgba(1, 1, 1, 0.12))
+            : Commons.Color.accent
           implicitWidth: mgrLbl.implicitWidth + Style.space(16)
           implicitHeight: mgrLbl.implicitHeight + Style.space(10)
+          Behavior on color { ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic } }
+
+          HoverHandler { id: mgrHover }
+
           Text {
             id: mgrLbl
             anchors.centerIn: parent
@@ -369,15 +495,25 @@ BarWidget {
             font.pixelSize: Style.font.caption
             font.bold: true
           }
-          MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.launchGui(false) }
+
+          MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.launchGui(false)
+          }
         }
 
         Rectangle {
           radius: Style.space(4)
-          color: Commons.Color.menu.selectedBackground
+          color: pairHover.hovered ? Commons.Color.menu.selectedBackground : "transparent"
+          border.width: 1
           border.color: Commons.Color.popups.border
           implicitWidth: pairLbl.implicitWidth + Style.space(14)
           implicitHeight: pairLbl.implicitHeight + Style.space(10)
+          Behavior on color { ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic } }
+
+          HoverHandler { id: pairHover }
+
           Text {
             id: pairLbl
             anchors.centerIn: parent
@@ -387,15 +523,25 @@ BarWidget {
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
           }
-          MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.launchGui(true) }
+
+          MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.launchGui(true)
+          }
         }
 
         Rectangle {
           radius: Style.space(4)
-          color: Commons.Color.menu.selectedBackground
+          color: svcHover.hovered ? Commons.Color.menu.selectedBackground : "transparent"
+          border.width: 1
           border.color: Commons.Color.popups.border
           implicitWidth: svcLbl.implicitWidth + Style.space(14)
           implicitHeight: svcLbl.implicitHeight + Style.space(10)
+          Behavior on color { ColorAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic } }
+
+          HoverHandler { id: svcHover }
+
           Text {
             id: svcLbl
             anchors.centerIn: parent
@@ -405,7 +551,12 @@ BarWidget {
             font.family: Style.font.family
             font.pixelSize: Style.font.caption
           }
-          MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.restartDaemon() }
+
+          MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.restartDaemon()
+          }
         }
       }
     }
