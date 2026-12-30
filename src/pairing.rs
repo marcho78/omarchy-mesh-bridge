@@ -1,4 +1,4 @@
-use crate::config::{format_node_id_hex, parse_node_id, Config, PeerEntry, PeerRole};
+use crate::config::{format_node_id_hex, parse_node_id, AuthMode, Config, PeerEntry, PeerRole};
 use crate::radio::MeshMessage;
 use crate::totp::{build_totp_uri, generate_totp_secret};
 use anyhow::{bail, Result};
@@ -156,6 +156,7 @@ pub fn commit_paired_peer(
     role: PeerRole,
     profile: Option<&str>,
     require_pki: bool,
+    auth_mode: AuthMode,
 ) -> CommittedPair {
     let chosen_label = label
         .map(str::trim)
@@ -178,7 +179,8 @@ pub fn commit_paired_peer(
         role,
         profile: chosen_profile,
         totp_secret: (*totp_secret).clone(),
-        require_pki,
+        require_pki: require_pki || auth_mode == AuthMode::PkiTrusted,
+        auth_mode,
         paired_at: Some(Utc::now().to_rfc3339()),
     };
 

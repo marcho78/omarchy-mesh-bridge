@@ -143,6 +143,47 @@ pub enum PeerRole {
     Readonly,
 }
 
+/// Per-device LoRa authentication policy:
+/// - `PkiTrusted`: PKI-encrypted DMs run reads & routine writes with zero OTP; high-privilege actions step up.
+/// - `Session`: `sudo`-style timed window — authenticate once with TOTP, then run routine cmds freely until TTL or `logout`.
+/// - `Totp`: Require a fresh 6-digit TOTP (or PIN challenge) on every command.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum AuthMode {
+    PkiTrusted,
+    Session,
+    #[default]
+    Totp,
+}
+
+impl AuthMode {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "pki-trusted" | "pki" | "trusted" => Some(Self::PkiTrusted),
+            "session" | "timed" | "timed-session" => Some(Self::Session),
+            "totp" | "strict" | "every-command" => Some(Self::Totp),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::PkiTrusted => "pki-trusted",
+            Self::Session => "session",
+            Self::Totp => "totp",
+        }
+    }
+}
+
+/// Capabilities that always require fresh step-up verification (TOTP or challenge+PIN),
+/// even when a device is in `pki-trusted` mode or inside an active timed `session`.
+pub fn is_high_privilege_capability(capability: &str) -> bool {
+    matches!(
+        capability,
+        "omarchy:power" | "modc:vms" | "modc:backups" | "modc:assistant"
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileConfig {
@@ -263,6 +304,9 @@ pub struct PeerEntry {
     pub require_pki: bool,
     #[serde(default)]
     #[zeroize(skip)]
+    pub auth_mode: AuthMode,
+    #[serde(default)]
+    #[zeroize(skip)]
     pub paired_at: Option<String>,
 }
 
@@ -335,6 +379,10 @@ pub struct SecurityConfig {
     #[serde(default = "default_challenge_ttl")]
     #[zeroize(skip)]
     pub challenge_ttl_sec: u64,
+    /// Timed unlock window for devices using `AuthMode::Session` (default 30 min).
+    #[serde(default = "default_session_ttl")]
+    #[zeroize(skip)]
+    pub session_ttl_sec: u64,
     #[serde(default = "default_max_failures")]
     #[zeroize(skip)]
     pub max_failed_attempts: u32,
@@ -361,6 +409,7 @@ impl Default for SecurityConfig {
             pin: String::new(),
             require_totp_for_reads: true,
             challenge_ttl_sec: default_challenge_ttl(),
+            session_ttl_sec: default_session_ttl(),
             max_failed_attempts: default_max_failures(),
             lockout_sec: default_lockout_sec(),
             host_mode: default_host_mode(),
@@ -466,6 +515,7 @@ impl Config {
         self.radio.max_reply_bytes = self.radio.max_reply_bytes.clamp(80, 180);
         self.radio.max_reply_chunks = self.radio.max_reply_chunks.clamp(1, 3);
         self.security.challenge_ttl_sec = self.security.challenge_ttl_sec.clamp(30, 300);
+        self.security.session_ttl_sec = self.security.session_ttl_sec.clamp(60, 86_400);
         self.security.max_failed_attempts = self.security.max_failed_attempts.max(3);
         self.security.lockout_sec = self.security.lockout_sec.max(60);
         if self.security.host_mode.trim().is_empty() {
@@ -582,6 +632,7 @@ fn default_max_bytes() -> usize { 154 }
 fn default_max_chunks() -> usize { 2 }
 fn default_true() -> bool { true }
 fn default_challenge_ttl() -> u64 { 90 }
+fn default_session_ttl() -> u64 { 1800 }
 fn default_max_failures() -> u32 { 5 }
 fn default_lockout_sec() -> u64 { 900 }
 fn default_host_mode() -> String { "normal".to_string() }

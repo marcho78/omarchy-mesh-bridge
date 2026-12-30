@@ -4,8 +4,8 @@ use omarchy_mesh_bridge::apps::{discover_desktop_apps, is_safe_desktop_id};
 use omarchy_mesh_bridge::config::{
     default_config_path, default_tasks_path, format_node_id_hex, is_safe_profile_id,
     is_safe_task_name, load_config, load_or_default_config, load_tasks_file, parse_node_id,
-    save_secure_json, save_tasks_file, Config, PeerEntry, PeerRole, ProfileConfig, TaskEntry,
-    ALL_CAPABILITIES, MODC_CAPABILITIES, OMARCHY_CAPABILITIES,
+    save_secure_json, save_tasks_file, AuthMode, Config, PeerEntry, PeerRole, ProfileConfig,
+    TaskEntry, ALL_CAPABILITIES, MODC_CAPABILITIES, OMARCHY_CAPABILITIES,
 };
 use omarchy_mesh_bridge::daemon::{system_now_ms, BridgeDaemon};
 use omarchy_mesh_bridge::handlers::{modc::ModcHandler, omarchy::OmarchyHandler, Handler};
@@ -188,6 +188,8 @@ enum Commands {
         #[arg(long)]
         require_totp_for_reads: Option<bool>,
         #[arg(long)]
+        session_ttl_sec: Option<u64>,
+        #[arg(long)]
         pin: Option<String>,
         #[arg(long)]
         clear_pin: bool,
@@ -207,6 +209,9 @@ enum Commands {
         profile: Option<String>,
         #[arg(long)]
         require_pki: bool,
+        /// Per-device authentication policy: pki-trusted, session, or totp
+        #[arg(long, default_value = "pki-trusted")]
+        auth_mode: String,
         /// Emit newline-delimited JSON events and read approve/reject on stdin (for GUI integration)
         #[arg(long)]
         json_stream: bool,
@@ -220,6 +225,15 @@ enum Commands {
     DeviceProfile {
         node_id: String,
         profile_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Set a paired device's authentication policy ("pki-trusted", "session", or "totp")
+    DeviceAuth {
+        node_id: String,
+        auth_mode: String,
+        #[arg(long)]
+        require_pki: Option<bool>,
         #[arg(long)]
         json: bool,
     },
@@ -353,7 +367,8 @@ fn cmd_init(cfg_path: &Path, defaults: bool) -> Result<()> {
             role: PeerRole::Owner,
             profile: "home-admin".into(),
             totp_secret: (*sec).clone(),
-            require_pki: false,
+            require_pki: true,
+            auth_mode: AuthMode::PkiTrusted,
             paired_at: Some(chrono::Utc::now().to_rfc3339()),
         });
         initial_totp = Some(((*sec).clone(), uri));
@@ -751,6 +766,7 @@ fn cmd_settings(
     omarchy_allow_power: Option<bool>,
     require_pki: Option<bool>,
     require_totp_for_reads: Option<bool>,
+    session_ttl_sec: Option<u64>,
     pin: Option<String>,
     clear_pin: bool,
     device_token: Option<String>,
@@ -805,6 +821,10 @@ fn cmd_settings(
         cfg.security.require_totp_for_reads = v;
         dirty = true;
     }
+    if let Some(secs) = session_ttl_sec {
+        cfg.security.session_ttl_sec = secs.clamp(60, 86_400);
+        dirty = true;
+    }
     if clear_pin {
         cfg.security.pin.clear();
         dirty = true;
@@ -837,6 +857,7 @@ fn cmd_settings(
         "omarchyAllowPower": cfg.omarchy.allow_power,
         "requirePkiWhenAvailable": cfg.security.require_pki_when_available,
         "requireTotpForReads": cfg.security.require_totp_for_reads,
+        "sessionTtlSec": cfg.security.session_ttl_sec,
         "pinConfigured": !cfg.security.pin.is_empty(),
         "hostMode": cfg.security.host_mode,
     });
@@ -848,6 +869,7 @@ fn cmd_settings(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn cmd_pair(
     cfg_path: &Path,
     label_arg: Option<String>,
@@ -855,9 +877,13 @@ async fn cmd_pair(
     role: CliRole,
     profile_arg: Option<String>,
     require_pki: bool,
+    auth_mode_raw: String,
     json_stream: bool,
 ) -> Result<()> {
     let mut cfg = load_or_default_config(cfg_path);
+    let Some(parsed_auth_mode) = AuthMode::parse(&auth_mode_raw) else {
+        bail!("Invalid auth mode '{}'. Use 'pki-trusted', 'session', or 'totp'.", auth_mode_raw);
+    };
     let role_enum = match role {
         CliRole::Owner => PeerRole::Owner,
         CliRole::Readonly => PeerRole::Readonly,
@@ -1044,13 +1070,24 @@ async fn cmd_pair(
         role_enum,
         Some(&chosen_profile),
         require_pki,
+        parsed_auth_mode,
     );
     save_secure_json(cfg_path, &cfg)?;
 
-    let confirm_text = format!(
-        "Paired {} ({}, {}). Scan TOTP on host, then send '<totp> status'.",
-        cand.node_id_hex, chosen_label, chosen_profile
-    );
+    let confirm_text = match parsed_auth_mode {
+        AuthMode::PkiTrusted => format!(
+            "Paired {} ({}, {}, PKI Trusted). Send 'status' or 'open <app>' directly (step-up OTP on high-priv).",
+            cand.node_id_hex, chosen_label, chosen_profile
+        ),
+        AuthMode::Session => format!(
+            "Paired {} ({}, {}, Timed Session). Scan TOTP on host, send 'auth <totp>' to unlock.",
+            cand.node_id_hex, chosen_label, chosen_profile
+        ),
+        AuthMode::Totp => format!(
+            "Paired {} ({}, {}). Scan TOTP on host, then send '<totp> status'.",
+            cand.node_id_hex, chosen_label, chosen_profile
+        ),
+    };
     if let Err(err) = radio.send_direct_message(cand.node_id, &confirm_text).await {
         if !json_stream {
             eprintln!("  [warn] could not send LoRa confirm: {}", err);
@@ -1103,6 +1140,7 @@ fn cmd_devices(cfg_path: &Path, json_out: bool) -> Result<()> {
                     "role": p.role,
                     "profile": p.effective_profile_id(),
                     "requirePki": p.require_pki,
+                    "authMode": p.auth_mode.as_str(),
                     "hasPerDeviceTotp": !p.totp_secret.is_empty(),
                     "pairedAt": p.paired_at,
                 })
@@ -1121,10 +1159,11 @@ fn cmd_devices(cfg_path: &Path, json_out: bool) -> Result<()> {
         let key_mode = if p.totp_secret.is_empty() { "global TOTP" } else { "per-device TOTP" };
         let paired = p.paired_at.as_deref().map(|s| &s[..s.len().min(10)]).unwrap_or("-");
         println!(
-            "  {}  {:20}  profile={:14}  {}  paired={}",
+            "  {}  {:20}  profile={:14}  auth={:11}  {}  paired={}",
             p.node_id_hex,
             p.label,
             p.effective_profile_id(),
+            p.auth_mode.as_str(),
             key_mode,
             paired
         );
@@ -1152,6 +1191,50 @@ fn cmd_device_profile(cfg_path: &Path, node_id: &str, profile_id: &str, json_out
         emit_json_line(&json!({ "ok": true, "nodeIdHex": hex, "profile": pid }));
     } else {
         println!("Updated {} profile to '{}'.", hex, pid);
+    }
+    Ok(())
+}
+
+fn cmd_device_auth(
+    cfg_path: &Path,
+    node_id: &str,
+    auth_mode_raw: &str,
+    require_pki: Option<bool>,
+    json_out: bool,
+) -> Result<()> {
+    let mut cfg = load_config(cfg_path)?;
+    let Some(target) = parse_node_id(node_id) else {
+        bail!("Invalid node ID '{}'", node_id);
+    };
+    let Some(mode) = AuthMode::parse(auth_mode_raw) else {
+        bail!("Invalid auth mode '{}'. Use 'pki-trusted', 'session', or 'totp'.", auth_mode_raw);
+    };
+    let Some(peer) = cfg.security.allowed_peers.iter_mut().find(|p| p.node_id == target) else {
+        bail!("No paired device found matching '{}'", node_id);
+    };
+    peer.auth_mode = mode;
+    if let Some(rp) = require_pki {
+        peer.require_pki = rp || mode == AuthMode::PkiTrusted;
+    } else if mode == AuthMode::PkiTrusted {
+        peer.require_pki = true;
+    }
+    let hex = peer.node_id_hex.clone();
+    let req_pki = peer.require_pki;
+    save_secure_json(cfg_path, &cfg)?;
+    if json_out {
+        emit_json_line(&json!({
+            "ok": true,
+            "nodeIdHex": hex,
+            "authMode": mode.as_str(),
+            "requirePki": req_pki,
+        }));
+    } else {
+        println!(
+            "Updated {} auth mode to '{}' (requirePki={}).",
+            hex,
+            mode.as_str(),
+            req_pki
+        );
     }
     Ok(())
 }
@@ -1307,6 +1390,7 @@ async fn main() -> Result<()> {
             omarchy_allow_power,
             require_pki,
             require_totp_for_reads,
+            session_ttl_sec,
             pin,
             clear_pin,
             device_token,
@@ -1325,6 +1409,7 @@ async fn main() -> Result<()> {
             omarchy_allow_power,
             require_pki,
             require_totp_for_reads,
+            session_ttl_sec,
             pin,
             clear_pin,
             device_token,
@@ -1335,11 +1420,15 @@ async fn main() -> Result<()> {
             role,
             profile,
             require_pki,
+            auth_mode,
             json_stream,
-        } => cmd_pair(&cfg_path, label, ttl, role, profile, require_pki, json_stream).await,
+        } => cmd_pair(&cfg_path, label, ttl, role, profile, require_pki, auth_mode, json_stream).await,
         Commands::Devices { json } => cmd_devices(&cfg_path, json),
         Commands::DeviceProfile { node_id, profile_id, json } => {
             cmd_device_profile(&cfg_path, &node_id, &profile_id, json)
+        }
+        Commands::DeviceAuth { node_id, auth_mode, require_pki, json } => {
+            cmd_device_auth(&cfg_path, &node_id, &auth_mode, require_pki, json)
         }
         Commands::Revoke { node_id, json } => cmd_revoke(&cfg_path, &node_id, json),
         Commands::Totp { node_id, json } => cmd_totp(&cfg_path, node_id, json),

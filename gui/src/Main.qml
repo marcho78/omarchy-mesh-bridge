@@ -62,8 +62,41 @@ ApplicationWindow {
     property bool setRequirePki: false
     property bool setRequireTotpReads: true
 
-    // Pairing dialog working toggle
-    property bool pairRequirePki: false
+    // Pairing dialog working state
+    property bool pairRequirePki: true
+    property string pairAuthMode: "pki-trusted"
+
+    readonly property var authModeOptions: [
+        { id: "pki-trusted", label: qsTr("PKI Trusted") },
+        { id: "session", label: qsTr("Timed Session") },
+        { id: "totp", label: qsTr("Every Command") }
+    ]
+
+    function authModeIndex(mode) {
+        if (mode === "pki-trusted") return 0
+        if (mode === "session") return 1
+        return 2
+    }
+
+    function authModeLabel(mode) {
+        if (mode === "pki-trusted") return qsTr("PKI Trusted")
+        if (mode === "session") return qsTr("Timed Session")
+        return qsTr("Every Command")
+    }
+
+    function authModeTone(mode) {
+        if (mode === "pki-trusted") return "ok"
+        if (mode === "session") return "accent"
+        return "neutral"
+    }
+
+    function authModeDescription(mode) {
+        if (mode === "pki-trusted")
+            return qsTr("PKI-encrypted DMs run routine commands with zero OTP; high-privilege actions step up.")
+        if (mode === "session")
+            return qsTr("Unlock once with TOTP (auth <code>), then run routine commands until timeout or logout.")
+        return qsTr("Require a fresh 6-digit TOTP code before every command.")
+    }
 
     readonly property bool typing: pairDialog.opened
         || newProfileDialog.opened
@@ -260,6 +293,7 @@ ApplicationWindow {
         radioUrlField.text = backend.radioUrl
         modcUrlField.text = backend.modcUrl
         pollField.text = String(backend.pollIntervalMs)
+        sessionTimeoutField.text = String(Math.max(1, Math.round(backend.sessionTtlSec / 60)))
         setOmarchyEnabled = backend.omarchyEnabled
         setOmarchyAllowLock = backend.omarchyAllowLock
         setOmarchyAllowNotify = backend.omarchyAllowNotify
@@ -289,6 +323,7 @@ ApplicationWindow {
             setOmarchyAllowPower,
             setRequirePki,
             setRequireTotpReads,
+            Math.max(60, (parseInt(sessionTimeoutField.text) || 30) * 60),
             clearPin ? "" : pinField.text,
             clearPin,
             clearPin ? "" : tokenField.text
@@ -2019,9 +2054,11 @@ ApplicationWindow {
 
                                             ColumnLayout {
                                                 Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
                                                 spacing: 5
 
                                                 RowLayout {
+                                                    Layout.fillWidth: true
                                                     spacing: 8
 
                                                     Label {
@@ -2030,6 +2067,7 @@ ApplicationWindow {
                                                         font.pixelSize: 14
                                                         font.weight: Font.DemiBold
                                                         color: theme.foreground
+                                                        elide: Text.ElideRight
                                                     }
 
                                                     StatusPill {
@@ -2037,27 +2075,44 @@ ApplicationWindow {
                                                         tone: "neutral"
                                                         monospace: true
                                                     }
+
+                                                    Item { Layout.fillWidth: true }
                                                 }
 
                                                 RowLayout {
                                                     spacing: 6
 
                                                     StatusPill {
-                                                        text: modelData.hasPerDeviceTotp ? qsTr("Per-device TOTP") : qsTr("Global TOTP")
-                                                        tone: modelData.hasPerDeviceTotp ? "ok" : "neutral"
+                                                        visible: Boolean(modelData.requirePki)
+                                                        text: modelData.authMode === "pki-trusted" ? qsTr("PKI Trusted") : "PKI"
+                                                        tone: modelData.authMode === "pki-trusted" ? "ok" : "accent"
+                                                        showDot: modelData.authMode === "pki-trusted"
                                                     }
 
                                                     StatusPill {
-                                                        visible: Boolean(modelData.requirePki)
-                                                        text: "PKI"
-                                                        tone: "accent"
+                                                        text: modelData.hasPerDeviceTotp ? qsTr("Per-device TOTP") : qsTr("Global TOTP")
+                                                        tone: "neutral"
                                                     }
                                                 }
                                             }
 
                                             ComboBox {
+                                                id: authCombo
+                                                Layout.preferredWidth: 162
+                                                font.pixelSize: 13
+                                                Material.roundedScale: theme.radius
+                                                model: win.authModeOptions
+                                                textRole: "label"
+                                                currentIndex: win.authModeIndex(modelData.authMode)
+                                                onActivated: function(idx) {
+                                                    backend.setDeviceAuthMode(modelData.nodeIdHex, win.authModeOptions[idx].id)
+                                                }
+                                            }
+
+                                            ComboBox {
                                                 id: profCombo
-                                                Layout.preferredWidth: 180
+                                                Layout.preferredWidth: 158
+                                                font.pixelSize: 13
                                                 Material.roundedScale: theme.radius
                                                 model: backend.profiles.map(function(p) { return p.id })
                                                 currentIndex: Math.max(0, model.indexOf(modelData.profile))
@@ -2190,6 +2245,7 @@ ApplicationWindow {
 
                                             TextField {
                                                 id: radioUrlField
+                                                Layout.columnSpan: 2
                                                 Layout.fillWidth: true
                                                 placeholderText: qsTr("Home Off-Grid OS Radio URL")
                                             }
@@ -2198,6 +2254,12 @@ ApplicationWindow {
                                                 id: pollField
                                                 Layout.fillWidth: true
                                                 placeholderText: qsTr("Poll Interval (ms)")
+                                            }
+
+                                            TextField {
+                                                id: sessionTimeoutField
+                                                Layout.fillWidth: true
+                                                placeholderText: qsTr("Timed Session Timeout (min)")
                                             }
 
                                             TextField {
@@ -2784,6 +2846,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     spacing: 12
                     Label {
+                        Layout.preferredWidth: 108
                         textFormat: Text.PlainText
                         text: qsTr("Assign Profile")
                         font.pixelSize: 13
@@ -2798,20 +2861,56 @@ ApplicationWindow {
                     }
                 }
 
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    Label {
+                        Layout.preferredWidth: 108
+                        textFormat: Text.PlainText
+                        text: qsTr("Auth Mode")
+                        font.pixelSize: 13
+                        font.weight: Font.Medium
+                        color: theme.foreground
+                    }
+                    ComboBox {
+                        id: pairAuthCombo
+                        Layout.fillWidth: true
+                        Material.roundedScale: theme.radius
+                        model: win.authModeOptions
+                        textRole: "label"
+                        currentIndex: win.authModeIndex(win.pairAuthMode)
+                        onActivated: function(idx) {
+                            win.pairAuthMode = win.authModeOptions[idx].id
+                            if (win.pairAuthMode === "pki-trusted") win.pairRequirePki = true
+                        }
+                    }
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: win.authModeDescription(win.pairAuthMode)
+                    font.pixelSize: 11
+                    color: win.textSecondary
+                    wrapMode: Text.Wrap
+                }
+
                 ToggleRow {
                     Layout.fillWidth: true
                     showDivider: true
                     title: qsTr("Require Meshtastic PKI encryption")
                     subtitle: qsTr("Only accept end-to-end PKI encrypted direct messages from this radio.")
-                    checked: win.pairRequirePki
-                    onToggled: function(v) { win.pairRequirePki = v }
+                    checked: win.pairAuthMode === "pki-trusted" ? true : win.pairRequirePki
+                    onToggled: function(v) {
+                        win.pairRequirePki = win.pairAuthMode === "pki-trusted" ? true : v
+                    }
                 }
 
                 ActionButton {
                     Layout.fillWidth: true
                     variant: "primary"
                     text: qsTr("Open 120s Pairing Window")
-                    onClicked: backend.startPairing(pairProfileCombo.currentText, win.pairRequirePki)
+                    onClicked: backend.startPairing(pairProfileCombo.currentText, win.pairRequirePki, win.pairAuthMode)
                 }
             }
 
