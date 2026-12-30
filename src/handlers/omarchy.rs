@@ -174,6 +174,7 @@ impl OmarchyHandler {
     ///   2. Exact lowercase desktopId for desktop-app tasks
     ///   3. Case-insensitive description match (e.g. "calculator" -> "omacalc", "browser" -> "omarchy-browser")
     ///   4. Unique suffix match after stripping "omarchy-" (e.g. "browser" -> "omarchy-browser")
+    ///   5. Unique substring match (len >= 3) on key, desktopId, or description (e.g. "chrome" -> "google-chrome", "calc" -> "omacalc")
     fn find_allowlisted_task_key(&self, raw_query: &str) -> Option<String> {
         let q = raw_query.trim().to_ascii_lowercase();
         if q.is_empty() {
@@ -186,19 +187,27 @@ impl OmarchyHandler {
         let mut by_desktop: Vec<String> = Vec::new();
         let mut by_desc: Vec<String> = Vec::new();
         let mut by_suffix: Vec<String> = Vec::new();
+        let mut by_contains: Vec<String> = Vec::new();
         for (key, def) in &tasks {
-            if let Some(ref did) = def.desktop_id {
-                if did.trim().eq_ignore_ascii_case(&q) {
-                    by_desktop.push(key.clone());
-                }
+            let did_lc = def.desktop_id.as_deref().unwrap_or("").trim().to_ascii_lowercase();
+            let desc_lc = def.description.trim().to_ascii_lowercase();
+            if !did_lc.is_empty() && did_lc == q {
+                by_desktop.push(key.clone());
             }
-            if !def.description.trim().is_empty() && def.description.trim().eq_ignore_ascii_case(&q) {
+            if !desc_lc.is_empty() && desc_lc == q {
                 by_desc.push(key.clone());
             }
             if let Some(rest) = key.strip_prefix("omarchy-") {
                 if rest.eq_ignore_ascii_case(&q) {
                     by_suffix.push(key.clone());
                 }
+            }
+            if q.len() >= 3
+                && (key.contains(&q)
+                    || (!did_lc.is_empty() && did_lc.contains(&q))
+                    || (!desc_lc.is_empty() && desc_lc.contains(&q)))
+            {
+                by_contains.push(key.clone());
             }
         }
         if by_desktop.len() == 1 {
@@ -209,6 +218,9 @@ impl OmarchyHandler {
         }
         if by_suffix.len() == 1 {
             return by_suffix.into_iter().next();
+        }
+        if by_contains.len() == 1 {
+            return by_contains.into_iter().next();
         }
         None
     }
@@ -471,18 +483,37 @@ impl Handler for OmarchyHandler {
             });
         }
 
-        if verb != "omarchy" {
-            // Bare task/app shorthand (e.g. "<totp> omacalc", "<totp> uptime", "<totp> browser")
-            // Only matches entries explicitly allowlisted in tasks.json; never shadows built-in verbs.
-            if args.is_empty() {
-                if let Some(key) = self.find_allowlisted_task_key(verb) {
-                    return Some(self.resolve_run_task(&key));
+        // Promote everyday desktop controls to top-level shorthands so users never have to memorize "omarchy ...".
+        // (Destructive power actions stay behind explicit "omarchy sleep|reboot|shutdown" for safety.)
+        let (sub, sub_args_owned): (String, Vec<String>) = if verb == "omarchy" {
+            let s = args.first().map(|x| x.to_ascii_lowercase()).unwrap_or_default();
+            let rest = args.get(1..).unwrap_or(&[]).to_vec();
+            (s, rest)
+        } else {
+            match verb {
+                "lock" | "notify" | "remind" | "reminder" | "mute" | "mic" | "nightlight" | "dnd"
+                | "battery" | "idle" | "power-profile" | "powerprofile" | "session" => {
+                    (verb.to_string(), args.to_vec())
+                }
+                "night" => ("nightlight".to_string(), args.to_vec()),
+                "bat" => ("battery".to_string(), args.to_vec()),
+                _ => {
+                    // Bare task/app shorthand (e.g. "chrome", "calc", "uptime")
+                    // Only matches entries explicitly allowlisted in tasks.json; never shadows built-in verbs.
+                    if args.is_empty() {
+                        if let Some(key) = self.find_allowlisted_task_key(verb) {
+                            return Some(self.resolve_run_task(&key));
+                        }
+                    }
+                    return None;
                 }
             }
-            return None;
-        }
+        };
 
-        let sub = args.first().map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+        let mut normalized_args: Vec<String> = Vec::with_capacity(sub_args_owned.len() + 1);
+        normalized_args.push(sub.clone());
+        normalized_args.extend(sub_args_owned);
+        let args = normalized_args.as_slice();
         match sub.as_str() {
             "" | "session" | "status" => Some(ActionPlan {
                 handler_name: "omarchy",
@@ -972,6 +1003,23 @@ mod tests {
         assert_eq!(p5.capability, "tasks:run");
         assert_eq!(p5.tier, CommandTier::Read);
         assert_eq!(p5.target.as_deref(), Some("uptime"));
+
+        // Unique partial matching ("calc" -> "omacalc", "browser" -> "omarchy-browser")
+        let p5b = handler.resolve("calc", &[]).unwrap();
+        assert_eq!(p5b.capability, "tasks:run");
+        assert_eq!(p5b.target.as_deref(), Some("omacalc"));
+
+        // Top-level desktop shorthands without "omarchy" prefix
+        let p_lock = handler.resolve("lock", &[]).unwrap();
+        assert_eq!(p_lock.capability, "omarchy:lock");
+        let p_mute = handler.resolve("mute", &[]).unwrap();
+        assert_eq!(p_mute.capability, "omarchy:controls");
+        let p_night = handler.resolve("night", &[]).unwrap();
+        assert_eq!(p_night.capability, "omarchy:controls");
+        let p_bat = handler.resolve("bat", &[]).unwrap();
+        assert_eq!(p_bat.capability, "omarchy:read");
+        // Destructive reboot stays behind explicit "omarchy reboot"
+        assert!(handler.resolve("reboot", &[]).is_none());
 
         // Unlisted app via open returns safe read-tier error hint (NOT tasks:run!)
         let p6 = handler.resolve("open", &["evil-app".into()]).unwrap();

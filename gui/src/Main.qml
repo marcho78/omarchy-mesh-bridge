@@ -154,6 +154,14 @@ ApplicationWindow {
         return ""
     }
 
+    function taskSpeedDialSlot(taskName) {
+        const list = backend.tasks || []
+        for (let i = 0; i < list.length; ++i) {
+            if (list[i].name === taskName) return i + 2
+        }
+        return 0
+    }
+
     function filteredAllowedTasks() {
         const list = backend.tasks || []
         const q = commandsFilter.trim().toLowerCase()
@@ -1197,7 +1205,7 @@ ApplicationWindow {
                                                 Layout.bottomMargin: 4
                                                 visible: backend.auditEntries.length === 0
                                                 textFormat: Text.PlainText
-                                                text: qsTr("No LoRa commands recorded yet. Commands from paired radios appear here in real time.")
+                                                text: qsTr("No LoRa commands recorded yet. Send '?' from a paired radio for a 1-tap numbered menu.")
                                                 font.pixelSize: 12
                                                 color: win.textSecondary
                                                 wrapMode: Text.Wrap
@@ -1703,7 +1711,7 @@ ApplicationWindow {
                                         Label {
                                             Layout.fillWidth: true
                                             textFormat: Text.PlainText
-                                            text: qsTr("Invoke allowlisted items over LoRa using open <app>, run <task>, or <name>.")
+                                            text: qsTr("Send '?' on LoRa for a numbered menu, reply with a slot (#2, #3…), or type the name directly.")
                                             font.pixelSize: 12
                                             color: win.textSecondary
                                             elide: Text.ElideRight
@@ -1938,6 +1946,14 @@ ApplicationWindow {
                                                         color: win.textSecondary
                                                         elide: Text.ElideRight
                                                     }
+                                                }
+
+                                                StatusPill {
+                                                    Layout.alignment: Qt.AlignVCenter
+                                                    visible: win.taskSpeedDialSlot(allowedRow.modelData.name) > 0
+                                                    text: "#" + win.taskSpeedDialSlot(allowedRow.modelData.name)
+                                                    tone: "neutral"
+                                                    monospace: true
                                                 }
 
                                                 StatusPill {
